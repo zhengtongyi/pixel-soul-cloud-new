@@ -10,7 +10,7 @@
 - 已实现 `DeviceSession`、`VoicePipeline`、ASR/Agent/TTS client 分层。
 - 已覆盖多轮对话、打断、主动退出、超时退出、迟到 chunk 丢弃和 busy 恢复等核心场景。
 - 真实 provider 可对接 Qwen3-ASR server、Hermes Agent gateway、CosyVoice/GPT-SoVITS API。
-- Docker Compose 一键部署留到下一阶段；当前主推 venv / WSL 开发调试路径。
+- Docker Compose 是云端 gateway 的一键部署主路径；provider server 仍建议独立虚拟环境运行。
 
 ## 目录结构
 
@@ -23,9 +23,21 @@ cloud_new/
   scripts/   本地启动、停止、smoke 辅助脚本
   tests/     单元测试、mock 集成测试、real smoke 入口
 scripts/     仓库级安装、启动和测试脚本
+deploy/      Docker Compose 默认 provider 配置
 ```
 
 ## 快速开始
+
+Docker Compose：
+
+```bash
+cp .env.example .env
+docker compose build
+docker compose up -d
+docker compose logs -f pixel-soul-cloud
+```
+
+容器只运行 Pixel Soul Cloud gateway。默认 Docker 配置在 `deploy/docker/config/`，通过 `host.docker.internal` 访问宿主机上的 Qwen3-ASR、Hermes 和 CosyVoice server。
 
 Linux / WSL：
 

@@ -1,0 +1,13 @@
+{
+  "default_provider": "qwen3_api",
+  "providers": {
+    "qwen3_api": {
+      "enabled": true,
+      "url": "http://host.docker.internal:8001",
+      "model": "Qwen3-ASR-06B",
+      "language": null,
+      "timeout_s": 120,
+      "max_queue_size": 2
+    }
+  }
+}

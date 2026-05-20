@@ -1,0 +1,21 @@
+{
+  "default_provider": "cosyvoice_api",
+  "providers": {
+    "cosyvoice_api": {
+      "url": "http://host.docker.internal:50000",
+      "model_version": "Fun-CosyVoice3-0.5B-2512",
+      "default_voice_id": "default",
+      "default_format": "wav",
+      "max_text_chars": 120,
+      "max_queue_size": 1,
+      "timeout_s": 240,
+      "warmup_interval_s": 10,
+      "voices": {
+        "default": {
+          "prompt_wav_path": "/app/cloud_new/clients/tts_client/voice/voice0_template.wav",
+          "prompt_text": "You are a helpful assistant.<|endofprompt|>希望你以后能够做的比我还好呦。"
+        }
+      }
+    }
+  }
+}

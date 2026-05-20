@@ -1,0 +1,22 @@
+services:
+  pixel-soul-cloud:
+    build:
+      context: .
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-docker.m.daocloud.io/library/python:3.11-slim}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}
+    image: pixel-soul-cloud-new:latest
+    container_name: pixel-soul-cloud-new
+    ports:
+      - "${CLOUD_NEW_PORT:-8765}:8765"
+    environment:
+      CLOUD_NEW_HOST: 0.0.0.0
+      CLOUD_NEW_PORT: 8765
+      CLOUD_NEW_IDLE_TIMEOUT_S: ${CLOUD_NEW_IDLE_TIMEOUT_S:-60}
+      API_SERVER_KEY: ${API_SERVER_KEY:-replace_with_real_key}
+      PIXEL_SOUL_ASR_CONFIG: /app/deploy/docker/config/asr_client.config.json
+      PIXEL_SOUL_AGENT_CONFIG: /app/deploy/docker/config/agent_client.config.json
+      PIXEL_SOUL_TTS_CONFIG: /app/deploy/docker/config/tts_client.config.json
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
