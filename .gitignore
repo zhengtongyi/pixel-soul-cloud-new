@@ -1,0 +1,26 @@
+# Python cache / virtualenv
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+.cache/
+
+# Local runtime logs / outputs
+*.log
+*.err
+cloud_new_runtime.*
+cloud_new/clients/tts_client/output/
+cloud_new/tests/record/
+
+# Local provider configs and secrets
+.env
+cloud_new/configs/agent.env
+cloud_new/clients/asr_client/asr_client.config.json
+cloud_new/clients/tts_client/tts_client.config.json
+cloud_new/clients/agent_client/agent_client.config.json
+cloud_new/clients/tts_client/voice/*liangzi*
+
+# Local model weights
+cloud_new/clients/models/
+models/
