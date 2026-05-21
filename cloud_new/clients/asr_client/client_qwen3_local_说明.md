@@ -109,7 +109,7 @@ AsrResult
 3. 当前目录下的 `asr_client.config.json`。
 4. fallback 到 `asr_client.config.example.json`。
 
-当前 [asr_client.config.json](asr_client.config.json) 默认 provider 是 `qwen3_local`，并配置了本地模型路径、设备、dtype、语言和队列大小。
+当前 `asr_client.config.json` 默认 provider 是 `qwen3_local`，并配置了本地模型路径、设备、dtype、语言和队列大小。
 
 ## 4. factory 如何选择 qwen3_local
 

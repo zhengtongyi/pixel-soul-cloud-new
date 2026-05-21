@@ -367,7 +367,7 @@ X-Hermes-Session-Id: <agent_session_key>     # 默认 header 名称
 API key 解析顺序：
 
 1. 环境变量，例如 `API_SERVER_KEY`。
-2. [cloud_new/configs/agent.env](../../configs/agent.env)。
+2. `cloud_new/configs/agent.env`。
 
 `X-Hermes-Session-Id` 取值规则：
 
