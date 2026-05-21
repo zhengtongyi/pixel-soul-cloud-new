@@ -6,21 +6,32 @@
 
 - Python 3.11 或兼容运行环境。
 - 安装 [requirements.txt](../requirements.txt) 中的核心依赖。
-- 主路径：本地无 Docker gateway，默认本地 stack 为 Qwen3-ASR + CosyVoice + gateway。
+- 主路径：本地无 Docker stack，默认包含 Qwen3-ASR + CosyVoice + gateway。
 - 可选：外部 ASR / Agent / TTS provider 服务。
 - 可选：ESP32-S3 设备或 WebSocket 客户端。
 
-核心依赖目前主要是 WebSocket gateway 所需的 `websockets`。本地 Qwen3-ASR 和 CosyVoice 是默认本地 stack 的 provider，真实 provider 可能需要各自独立环境；GPT-SoVITS 是可选 TTS provider。
+核心 gateway 依赖主要是 `websockets`。本地 Qwen3-ASR 和 CosyVoice 是默认 stack provider；GPT-SoVITS 是可选 TTS provider。
 
-## 安装依赖
+## 一键运行
 
 本地无 Docker（主路径）：
 
 ```bash
-./scripts/bootstrap_local_stack.sh
+./scripts/run_local_stack.sh
 ```
 
-该脚本会安装 gateway 依赖、准备 Qwen3-ASR / CosyVoice 独立虚拟环境、下载或复用模型，并生成本地 provider config。模型和 venv 默认放在 `$PIXEL_SOUL_AI_HOME`，未设置时为 `/root/ai/servers`。
+该脚本会安装 gateway 依赖、准备 Qwen3-ASR / CosyVoice 独立虚拟环境、下载或复用模型、生成本地 provider config、启动三进程 stack，并执行 smoke。模型和 venv 默认放在 `$PIXEL_SOUL_AI_HOME`，未设置时为 `/root/ai/servers`。
+
+分步运行：
+
+```bash
+./scripts/bootstrap_local_stack.sh
+./scripts/start_local_stack.sh
+./scripts/status_local_stack.sh
+./scripts/smoke_local_stack.sh
+```
+
+完整说明见 [本地一键 Stack](local-stack.md)。
 
 仅运行 gateway 时可手工安装：
 

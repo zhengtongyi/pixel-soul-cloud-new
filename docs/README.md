@@ -4,9 +4,9 @@
 
 ## 推荐阅读路径
 
-- 新读者：先看仓库 [README](../README.md)，再看 [使用说明](usage.md) 和 [架构说明](architecture.md)。
+- 新读者：先看仓库 [README](../README.md)，再看 [本地一键 Stack](local-stack.md)、[使用说明](usage.md) 和 [架构说明](architecture.md)。
 - 设备端对接：看 [WebSocket 协议](protocol.md)，再看 [使用说明](usage.md)。
-- 部署人员：优先看 [部署说明](deployment.md) 的本地无 Docker 路径，再看 [配置说明](configuration.md) 和 [Provider 说明](providers.md)。
+- 部署人员：优先看 [本地一键 Stack](local-stack.md)，再看 [部署说明](deployment.md)、[配置说明](configuration.md) 和 [Provider 说明](providers.md)。
 - 贡献者：看 [架构说明](architecture.md)、[测试说明](testing.md) 和 [Provider 说明](providers.md)。
 
 ## 主文档
@@ -15,6 +15,7 @@
 |---|---|
 | [PRD](PRD.md) | 当前 cloud gateway 的产品需求、功能范围和边界。 |
 | [架构说明](architecture.md) | 系统主链路、模块职责和源码入口。 |
+| [本地一键 Stack](local-stack.md) | 无 Docker 本地 stack 安装、启动、smoke 和排障。 |
 | [使用说明](usage.md) | 本地运行、最小交互流程和设备侧注意事项。 |
 | [配置说明](configuration.md) | 环境变量、配置文件加载顺序和敏感信息边界。 |
 | [部署说明](deployment.md) | 本地无 Docker 部署、可选 Docker Compose、外部 provider 边界和常见排障。 |

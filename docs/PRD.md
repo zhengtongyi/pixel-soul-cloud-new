@@ -4,7 +4,7 @@
 
 Pixel Soul Cloud 是 Pixel Soul Manga 设备的云端 AI 语音 gateway。它接收 ESP32-S3 设备通过 WebSocket 上传的语音数据，编排 ASR、Agent 和 TTS provider，把 AI 回复文本和设备可播放的 PCM 音频下发给设备。
 
-本仓库聚焦 cloud gateway，不包含 ESP-IDF 固件源码，也不负责一键部署所有外部 AI 模型服务。
+本仓库聚焦 cloud gateway，不包含 ESP-IDF 固件源码；公开主路径提供 Qwen3-ASR + CosyVoice + gateway 的本地一键 stack，不覆盖所有外部 AI provider 的生产部署。
 
 ## 2. 目标用户和场景
 
@@ -24,7 +24,7 @@ Pixel Soul Cloud 是 Pixel Soul Manga 设备的云端 AI 语音 gateway。它接
 ### 部署和维护人员
 
 - 运行 cloud gateway。
-- 配置外部 ASR / Agent / TTS provider。
+- 配置默认本地 stack 或外部 ASR / Agent / TTS provider。
 - 通过默认测试和 real smoke 验证链路。
 - 排查设备连接、provider 故障和音频格式问题。
 
@@ -89,7 +89,7 @@ Pixel Soul Cloud 是 Pixel Soul Manga 设备的云端 AI 语音 gateway。它接
 本仓库不包含：
 
 - ESP-IDF 固件源码。
-- Qwen3-ASR、Hermes、CosyVoice、GPT-SoVITS、VoxCPM2 等外部 provider 的完整部署。
+- Hermes、GPT-SoVITS、VoxCPM2 等可选外部 provider 的完整部署。
 - 模型权重、真实 API key、cookie、token、签名 URL、真实测试 record 和运行日志。
 - 长期记忆、用户画像或高并发服务承诺。
 

@@ -15,10 +15,16 @@ app = FastAPI(title="Pixel Soul CosyVoice Wrapper")
 _COSYVOICE: Any | None = None
 
 
+@app.on_event("startup")
+def load_model_on_startup() -> None:
+    # 启动期完成模型加载，避免 /health 在模型不可推理时误报 ready。
+    _get_cosyvoice()
+
+
 @app.get("/health")
 def health() -> dict[str, object]:
     model_path = _model_path()
-    return {"ok": Path(model_path).is_dir(), "model_path": model_path}
+    return {"ok": _COSYVOICE is not None, "model_path": model_path}
 
 
 @app.post("/v1/audio/speech")
@@ -104,4 +110,4 @@ def _wav_bytes(chunks: Iterable[bytes], sample_rate: int) -> bytes:
 
 
 def _model_path() -> str:
-    return os.environ.get("COSYVOICE_MODEL_DIR") or "/root/ai/servers/models/Fun-CosyVoice3-0.5B-2512"
+    return os.environ.get("COSYVOICE_MODEL_DIR") or "/root/ai/servers/cosyvoice/models/Fun-CosyVoice3-0.5B-2512"

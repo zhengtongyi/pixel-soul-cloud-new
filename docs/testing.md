@@ -54,6 +54,14 @@ python -m unittest discover -s cloud_new/tests/audio
 
 ## Real smoke
 
+默认本地 stack 可以直接运行：
+
+```bash
+./scripts/smoke_local_stack.sh
+```
+
+该脚本会检查 ASR / TTS `/health`、上传 wav 验证 ASR、输入 `你好` 验证 TTS，并通过真实 WebSocket 验证 gateway 主路径。
+
 真实 provider smoke 必须显式开启：
 
 | smoke | 环境变量 | 额外输入 |

@@ -35,6 +35,15 @@ clone_repo() {
   git clone --recursive "$url" "$dst"
 }
 
+require_cosyvoice_matcha() {
+  local matcha_dir="$COSYVOICE_REPO/third_party/Matcha-TTS/matcha"
+  git -C "$COSYVOICE_REPO" submodule update --init --recursive
+  if [[ ! -d "$matcha_dir" ]]; then
+    log "CosyVoice Matcha-TTS submodule is missing: $matcha_dir"
+    exit 1
+  fi
+}
+
 download_model() {
   local venv="$1"
   local model_id="$2"
@@ -133,12 +142,14 @@ pip_install "$ASR_VENV" -e "$QWEN3_REPO" fastapi "uvicorn[standard]" python-mult
 download_model "$ASR_VENV" "$QWEN3_MODEL_ID" "$QWEN3_MODEL_DIR"
 
 clone_repo "$COSYVOICE_REPO_URL" "$COSYVOICE_REPO"
-git -C "$COSYVOICE_REPO" submodule update --init --recursive || log "warning: CosyVoice submodule update failed"
+require_cosyvoice_matcha
 create_venv "$TTS_VENV"
 if [[ -f "$COSYVOICE_REPO/requirements.txt" ]]; then
   pip_install "$TTS_VENV" -r "$COSYVOICE_REPO/requirements.txt"
+else
+  pip_install "$TTS_VENV" fastapi "uvicorn[standard]" modelscope torch torchaudio
 fi
-pip_install "$TTS_VENV" -e "$COSYVOICE_REPO" fastapi "uvicorn[standard]" python-multipart modelscope torch torchaudio
+pip_install "$TTS_VENV" python-multipart
 download_model "$TTS_VENV" "$COSYVOICE_MODEL_ID" "$COSYVOICE_MODEL_DIR"
 
 write_configs

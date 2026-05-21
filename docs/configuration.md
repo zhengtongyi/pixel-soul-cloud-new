@@ -4,6 +4,8 @@ Pixel Soul Cloud 的配置分为 gateway 服务配置、provider 配置和测试
 
 默认本地 stack 是 Qwen3-ASR + CosyVoice + gateway，主路径是无 Docker 本地运行。Docker Compose 只作为可选 gateway 容器路径。
 
+本地 stack 的目录、端口和 provider 安装变量见 [本地一键 Stack](local-stack.md)。
+
 ## Gateway 服务配置
 
 | 环境变量 | 默认值 | 说明 |
@@ -83,6 +85,24 @@ export AGENT_MODEL=deepseek-v4-flash
 
 然后重新执行 `./scripts/bootstrap_local_stack.sh` 生成配置。
 
+本地 stack 常用安装变量：
+
+| 环境变量 | 说明 |
+|---|---|
+| `PIXEL_SOUL_AI_HOME` | provider runtime 根目录。 |
+| `ASR_HOME` | ASR server runtime 目录。 |
+| `TTS_HOME` | TTS server runtime 目录。 |
+| `PIXEL_SOUL_ASR_PORT` | Qwen3-ASR wrapper 端口。 |
+| `PIXEL_SOUL_TTS_PORT` | CosyVoice wrapper 端口。 |
+| `PIXEL_SOUL_GATEWAY_PORT` | gateway WebSocket 端口。 |
+| `QWEN3_REPO` | 显式指定 Qwen3-ASR 仓库目录。 |
+| `COSYVOICE_REPO` | 显式指定 CosyVoice 仓库目录。 |
+| `ASR_VENV` | 显式指定 ASR venv。 |
+| `TTS_VENV` | 显式指定 TTS venv。 |
+| `QWEN3_MODEL_DIR` | 显式指定 ASR 模型目录。 |
+| `COSYVOICE_MODEL_DIR` | 显式指定 TTS 模型目录。 |
+| `PIP_INDEX_URL` | pip 安装源。 |
+
 ## 音频配置边界
 
 设备在 `connect` 中声明本次连接的输入和输出音频能力：
@@ -102,6 +122,8 @@ export AGENT_MODEL=deepseek-v4-flash
 |---|---|
 | `PIXEL_SOUL_ASR_REAL_SMOKE` | 开启真实 ASR smoke。 |
 | `PIXEL_SOUL_ASR_SMOKE_WAV` | 指定 ASR / session smoke 使用的 wav 输入。 |
+| `PIXEL_SOUL_TTS_SMOKE_TEXT` | 指定 `smoke_local_stack.sh` 使用的 TTS 文本。 |
+| `PIXEL_SOUL_LOCAL_SKIP_SMOKE` | 设置为 `1` 时，`run_local_stack.sh` 启动后跳过 smoke。 |
 | `PIXEL_SOUL_ASR_SMOKE_PCM_SAMPLE_RATE` | 指定 PCM smoke 输入采样率。 |
 | `PIXEL_SOUL_ASR_SMOKE_PCM_CHANNELS` | 指定 PCM smoke 输入声道。 |
 | `PIXEL_SOUL_ASR_SMOKE_PCM_BITS` | 指定 PCM smoke 输入位深。 |

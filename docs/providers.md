@@ -1,6 +1,6 @@
 # Provider 说明
 
-Pixel Soul Cloud 通过 clients 层适配外部 ASR、Agent 和 TTS provider。gateway 负责调用 provider，不负责在同一进程内自动部署所有模型服务。默认本地 stack 是 Qwen3-ASR + CosyVoice + gateway；GPT-SoVITS 是可选 TTS provider。
+Pixel Soul Cloud 通过 clients 层适配外部 ASR、Agent 和 TTS provider。gateway 负责调用 provider，不把模型塞进 gateway 进程。默认本地 stack 会以独立进程启动 Qwen3-ASR server、CosyVoice server 和 gateway；GPT-SoVITS 是可选 TTS provider。
 
 ## 支持矩阵
 
@@ -35,6 +35,7 @@ ASR client 接收设备上传的音频，输出 transcript 和 provider timing�
 - 通过 HTTP 调用外部 Qwen3-ASR server。
 - 配置项包括 `url`、`model`、`language`、`timeout_s`、`max_queue_size`。
 - 适合 Docker gateway 访问宿主机或远端 provider。
+- 本地 stack 默认通过 `deploy/local/qwen3_asr_wrapper.py` 暴露 `/v1/audio/transcriptions` 和 `/health`。
 
 ### `qwen3_local`
 
@@ -69,6 +70,7 @@ TTS client 接收一段回复文本，输出 provider 原始音频；随后由 A
 - 支持 voice preset、prompt text、prompt wav 等配置。
 - 可配置保温间隔。
 - 本地 stack 默认通过 `deploy/local/cosyvoice_wrapper.py` 暴露 `/v1/audio/speech`。
+- CosyVoice 官方 `Matcha-TTS` 依赖通过 git 子模块和 `PYTHONPATH` 加载，不对 CosyVoice 仓库根目录执行 `pip install -e`。
 
 ### `gpt_sovits_api`
 

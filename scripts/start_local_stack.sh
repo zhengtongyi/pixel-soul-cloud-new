@@ -77,7 +77,7 @@ start_service asr "$ASR_PORT" "$LOG_DIR/asr.log" \
 wait_http_health asr "http://127.0.0.1:${ASR_PORT}/health"
 
 start_service tts "$TTS_PORT" "$LOG_DIR/tts.log" \
-  env PYTHONPATH="$COSYVOICE_REPO:$ROOT_DIR/deploy/local" \
+  env PYTHONPATH="$COSYVOICE_REPO:$COSYVOICE_REPO/third_party/Matcha-TTS:$ROOT_DIR/deploy/local" \
       COSYVOICE_MODEL_DIR="$COSYVOICE_MODEL_DIR" \
       "$(venv_python "$TTS_VENV")" -m uvicorn cosyvoice_wrapper:app --host 0.0.0.0 --port "$TTS_PORT"
 wait_http_health tts "http://127.0.0.1:${TTS_PORT}/health"
@@ -91,3 +91,6 @@ start_service gateway "$GATEWAY_PORT" "$LOG_DIR/gateway.log" \
       "$(venv_python "$GATEWAY_VENV")" -m cloud_new.app.server
 
 "$ROOT_DIR/scripts/status_local_stack.sh"
+host_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+host_ip="${host_ip:-127.0.0.1}"
+log "device websocket: ws://${host_ip}:${GATEWAY_PORT}"

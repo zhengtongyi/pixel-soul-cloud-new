@@ -13,10 +13,16 @@ app = FastAPI(title="Pixel Soul Qwen3-ASR Wrapper")
 _PIPELINE: Any | None = None
 
 
+@app.on_event("startup")
+def load_model_on_startup() -> None:
+    # 启动期完成模型加载，避免 /health 在模型不可推理时误报 ready。
+    _get_model()
+
+
 @app.get("/health")
 def health() -> dict[str, object]:
     model_path = _model_path()
-    return {"ok": Path(model_path).is_dir(), "model_path": model_path}
+    return {"ok": _PIPELINE is not None, "model_path": model_path}
 
 
 @app.post("/v1/audio/transcriptions")
@@ -75,7 +81,7 @@ def _get_model() -> Any:
 
 
 def _model_path() -> str:
-    return os.environ.get("QWEN3_ASR_MODEL_DIR") or os.environ.get("QWEN3_MODEL_DIR") or "/root/ai/servers/models/Qwen3-ASR-0.6B"
+    return os.environ.get("QWEN3_ASR_MODEL_DIR") or os.environ.get("QWEN3_MODEL_DIR") or "/root/ai/servers/qwen3-asr/models/Qwen3-ASR-0.6B"
 
 
 def _extract_text(result: object) -> str:

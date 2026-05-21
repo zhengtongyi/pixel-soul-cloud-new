@@ -1,6 +1,6 @@
 # 部署说明
 
-Pixel Soul Cloud 的部署对象是 WebSocket gateway。无 Docker 本地一键部署是主路径；ASR、Agent、TTS provider 通常作为外部服务独立部署或接入。
+Pixel Soul Cloud 的部署对象是 WebSocket gateway。无 Docker 本地 stack 是主路径；默认 stack 会拉起 Qwen3-ASR server、CosyVoice server 和 gateway。Docker Compose 保留为可选 gateway-only 路径。
 
 ## 部署拓扑
 
@@ -13,16 +13,23 @@ ESP32-S3 Device
       -> TTS provider
 ```
 
-gateway 负责设备协议和 AI 编排；provider server 的生命周期、模型环境和资源管理由外部运行环境负责。默认本地 stack 是 Qwen3-ASR + CosyVoice + gateway。
+gateway 负责设备协议和 AI 编排；provider server 仍是独立进程。默认本地 stack 是 Qwen3-ASR + CosyVoice + gateway，三者通过 HTTP / WebSocket 连接。
 
 ## 本地无 Docker 部署
 
-从仓库根目录运行：
+从仓库根目录运行一键入口：
+
+```bash
+./scripts/run_local_stack.sh
+```
+
+也可以手动分步：
 
 ```bash
 ./scripts/bootstrap_local_stack.sh
 ./scripts/start_local_stack.sh
 ./scripts/status_local_stack.sh
+./scripts/smoke_local_stack.sh
 ```
 
 停止：
@@ -33,6 +40,10 @@ gateway 负责设备协议和 AI 编排；provider server 的生命周期、模�
 
 `bootstrap_local_stack.sh` 会准备 gateway `.venv`、Qwen3-ASR venv、CosyVoice venv，下载或复用 ModelScope 模型，并生成 `deploy/local/config/` 下的本地 provider config。Agent 默认使用 `mock`，用于无外部 Agent server 的本地 smoke；需要 Hermes / OpenAI-compatible Agent 时，可设置 `PIXEL_SOUL_LOCAL_AGENT_PROVIDER=openai_chat` 后重新执行 bootstrap。
 
+`start_local_stack.sh` 会按 ASR -> TTS -> gateway 顺序启动服务。ASR / TTS wrapper 在启动期加载模型，`/health` 返回 `ok=true` 表示模型已加载。`smoke_local_stack.sh` 会验证 ASR、TTS 和 gateway WebSocket 主路径。
+
+CosyVoice 采用官方子模块方式加载 `Matcha-TTS`：bootstrap 会执行 `git submodule update --init --recursive`，启动时会把 `<CosyVoice>/third_party/Matcha-TTS` 加入 `PYTHONPATH`。不对 CosyVoice 仓库根目录执行 `pip install -e`。
+
 本地 stack 默认端口：
 
 | 服务 | 默认地址 |
@@ -40,6 +51,8 @@ gateway 负责设备协议和 AI 编排；provider server 的生命周期、模�
 | Qwen3-ASR | `http://127.0.0.1:8001` |
 | CosyVoice | `http://127.0.0.1:50000` |
 | gateway | `ws://0.0.0.0:8765` |
+
+更多目录、环境变量和 smoke 细节见 [本地一键 Stack](local-stack.md)。
 
 Windows + WSL 场景可参考 [cloud_new/scripts/](../cloud_new/scripts/) 中的启动和 TCP relay 脚本。
 
@@ -81,7 +94,7 @@ Compose 服务：
 - `CLOUD_NEW_HOST` / `CLOUD_NEW_PORT` 符合部署网络。
 - ASR / Agent / TTS config 指向真实可访问 endpoint。
 - `API_SERVER_KEY` 或其他密钥只存在于运行环境，不在仓库中。
-- provider 进程已启动并通过独立 smoke 验证。
+- provider 进程已启动并通过 `scripts/smoke_local_stack.sh` 或对应 real smoke 验证。
 - 设备声明的音频格式与 gateway 支持范围一致。
 
 ## 常见排障
@@ -117,7 +130,7 @@ Compose 服务：
 - 检查 provider config endpoint。
 - Docker 中访问宿主机服务时优先确认 `host.docker.internal` 是否可用。
 - 检查 provider 自身日志。
-- 先运行对应 real smoke，再运行完整 session smoke。
+- 先运行 `scripts/smoke_local_stack.sh` 或对应 real smoke，再运行完整 session smoke。
 
 ## 安全边界
 
