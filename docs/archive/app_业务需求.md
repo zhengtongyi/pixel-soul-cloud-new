@@ -118,7 +118,7 @@ binary audio
 - `session_id` 可选；如果提供，必须匹配 active session。
 - audio config 必须匹配连接绑定的 `DeviceAudioConfig.input`。
 - metadata 被拒绝后，Cloud best-effort drain 紧随的 binary，避免协议流错位。
-- `VoicePipeline` 忙时，新 audio 返回 `voice_pipeline_busy`，不排队。
+- `VoicePipeline` 忙时，新普通 audio 返回 `voice_pipeline_busy`，不排队；`purpose=control_probe` 只做 ASR 控制词探测。
 
 ## 7. voice_worker
 
@@ -219,4 +219,4 @@ provider 原始异常、模型路径、API key、内部 session key 不下发设
 - `再见/拜拜` 结束 session。
 - `end(reason="device_recv_watchdog_timeout")` 取消 worker 并清理 session。
 - idle timeout 60 秒后发送 `disconnect(reason="idle_timeout")`。
-- voice worker busy 时第二条 audio 返回 `voice_pipeline_busy`。
+- voice worker busy 时第二条普通 audio 返回 `voice_pipeline_busy`；`control_probe` 不进入普通队列。

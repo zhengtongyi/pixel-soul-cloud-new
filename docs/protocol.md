@@ -82,11 +82,14 @@
   "channels": 1,
   "bits_per_sample": 16,
   "actual_bytes": 32000,
-  "duration_ms": 1000
+  "duration_ms": 1000,
+  "purpose": "turn"
 }
 ```
 
-binary payload 的长度应与 `actual_bytes` 一致；音频格式必须匹配 `connect.input_audio_config`。
+binary payload 的长度应与 `actual_bytes` 一致；音频格式必须匹配 `connect.input_audio_config`。`purpose` 可省略，默认等同 `turn`。
+
+`purpose=control_probe` 用于播放/思考中的打断确认：Cloud 只执行 ASR + pre-agent route，不进入 Agent/TTS。命中停止短句时下发 `turn_cancelled`；未命中时下发 `control_probe_done`，保持当前回复继续。
 
 ### `cancel`
 
@@ -165,7 +168,9 @@ binary payload 的长度应与 `actual_bytes` 一致；音频格式必须匹配 
 }
 ```
 
-当前常见事件包括 `session_started`、`session_ended`、`turn_done`、`turn_cancelled`。
+当前常见事件包括 `session_started`、`session_ended`、`turn_done`、`turn_cancelled`、`control_probe_done`。
+
+`turn_cancelled` 可能由设备上行 `cancel` 触发，也可能由 `control_probe` 识别到 `停下 / 别说了 / 太吵了` 等停止短句触发。停止短句触发时，`reason` 为 `stop_text`，`data.user_text` 带 ASR 文本。
 
 ### `audio_chunk` + binary PCM
 

@@ -100,7 +100,7 @@ voice_worker
 
 - recv loop 不执行 ASR/Agent/TTS。
 - voice worker 串行执行 wake/audio job。
-- voice worker busy 时，新 audio 直接返回 `voice_pipeline_busy`。
+- voice worker busy 时，普通 `purpose=turn` audio 返回 `voice_pipeline_busy`；`purpose=control_probe` 允许进入 ASR 控制词探测。
 - voice worker busy 时暂停 idle timeout，但 recv loop 仍用短 tick 读取设备消息。
 
 ## 5. timeout 设计
@@ -219,7 +219,7 @@ app 单测覆盖：
 - `end(reason="device_recv_watchdog_timeout")` 清理 session。
 - idle timeout 下发 `disconnect(reason="idle_timeout")`。
 - worker busy 时 idle timeout 暂停。
-- worker busy 时第二条 audio 返回 `voice_pipeline_busy`。
+- worker busy 时第二条普通 audio 返回 `voice_pipeline_busy`；`control_probe` 例外。
 - provider error 转稳定 error JSON。
 
 server 单测覆盖：

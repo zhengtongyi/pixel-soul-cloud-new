@@ -15,7 +15,7 @@ class PreAgentRouteResult:
     reason: str | None = None
 
 
-# 控制词必须整句精确命中，避免“不是让你停下”这类普通语句被误取消。
+# 控制词允许短句宽松命中，但必须配合否定保护，避免普通语句被误取消。
 _STOP_TEXTS = {
     "别说了",
     "不要说了",
@@ -25,8 +25,34 @@ _STOP_TEXTS = {
     "算了",
     "停下",
     "停止",
+    "太吵了",
+    "有点吵",
+    "别吵",
+    "别吵了",
+    "安静点",
+    "声音太大",
+    "声音太大了",
+    "太大声",
+    "太大声了",
     "cancel",
     "stop",
+}
+
+_STOP_NEGATION_TEXTS = {
+    "不是让你停下",
+    "不是叫你停下",
+    "先别停下",
+    "别停下",
+    "不要停下",
+    "等会再停下",
+    "等会儿再停下",
+    "不是让你停止",
+    "不是叫你停止",
+    "先别停止",
+    "别停止",
+    "不要停止",
+    "等会再停止",
+    "等会儿再停止",
 }
 
 _END_SESSION_TEXTS = {
@@ -59,6 +85,8 @@ _FEEDBACK_HINTS = {
 }
 
 _ROUTE_EDGE_PUNCTUATION = "。！？!?；;，,、."
+_ROUTE_DROP_CHARS = set(_ROUTE_EDGE_PUNCTUATION + " \t\r\n")
+_SHORT_STOP_MATCH_MAX_CHARS = 10
 
 
 def route_pre_agent_text(user_text: str) -> PreAgentRouteResult:
@@ -84,7 +112,7 @@ def route_pre_agent_text(user_text: str) -> PreAgentRouteResult:
             reason="goodbye_text",
         )
 
-    if normalized_key in _STOP_TEXTS:
+    if _is_stop_text(route_text, normalized_key):
         return PreAgentRouteResult(
             should_call_agent=False,
             intent_type="stop",
@@ -112,5 +140,23 @@ def route_pre_agent_text(user_text: str) -> PreAgentRouteResult:
 
 
 def _strip_route_edge_punctuation(text: str) -> str:
-    """只剥离整句首尾标点，避免 contains 误判控制词。"""
+    """只剥离整句首尾标点，其他宽松匹配由 stop 专用规则处理。"""
     return text.strip().strip(_ROUTE_EDGE_PUNCTUATION).strip()
+
+
+def _is_stop_text(route_text: str, normalized_key: str) -> bool:
+    """短句内命中停止词才取消；否定句和较长普通句继续交给 Agent。"""
+    if normalized_key in _STOP_TEXTS:
+        return True
+
+    compact = _compact_route_text(route_text)
+    if not compact or len(compact) > _SHORT_STOP_MATCH_MAX_CHARS:
+        return False
+    if any(text in compact for text in _STOP_NEGATION_TEXTS):
+        return False
+    return any(text in compact for text in _STOP_TEXTS)
+
+
+def _compact_route_text(text: str) -> str:
+    """去掉空白和常见标点，给 ASR 短控制句做稳健匹配。"""
+    return "".join(ch for ch in text.casefold() if ch not in _ROUTE_DROP_CHARS)

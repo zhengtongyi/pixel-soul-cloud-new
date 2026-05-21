@@ -61,8 +61,9 @@
   },
   "audio_interrupt2.wav": {
     "text": "别说了讲短一点",
-    "intent_type": "normal",
-    "should_call_agent": true
+    "intent_type": "stop",
+    "should_call_agent": false,
+    "reason": "cancel_text"
   },
   "audio_noise_keyboard.wav": {
     "text": "",
@@ -104,9 +105,9 @@
   },
   "audio_control5.wav": {
     "text": "你太吵了",
-    "intent_type": "normal",
-    "should_call_agent": true,
-    "agent_hint": "用户反馈声音或表达太打扰，请降低打扰感。"
+    "intent_type": "stop",
+    "should_call_agent": false,
+    "reason": "cancel_text"
   },
   "audio_control6.wav": {
     "text": "拜拜",

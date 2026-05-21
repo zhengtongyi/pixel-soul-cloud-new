@@ -628,6 +628,92 @@ class DeviceSessionAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pipeline.text_calls, 1)
         await close_session(session, running)
 
+    async def test_control_probe_stop_cancels_running_voice_job(self) -> None:
+        transport = FakeTransport()
+        pipeline = ScriptedBlockingTextPipeline(responses=["hello", "太吵了"])
+        session = DeviceSession(device_id="dev", pipeline=pipeline, transport=transport)
+        running = asyncio.create_task(session.run(connect_payload()))
+        await wait_until(lambda: len(transport.json) >= 1)
+
+        transport.push_json(hello_payload(cold_start_warmup=False))
+        await wait_until(lambda: len(transport.json) >= 3)
+        session_id = session.snapshot().active_session_id
+        transport.push_json(audio_metadata(trace_id="first"))
+        transport.push_binary(b"\x00\x00")
+        await wait_until(lambda: pipeline.text_started.is_set())
+        current_turn_id = session.snapshot().current_turn_id
+
+        transport.push_json(audio_metadata(trace_id="probe", turn_id="probe_1", purpose="control_probe"))
+        transport.push_binary(b"\x01\x02")
+        await wait_until(lambda: transport.json[-1].get("event") == "turn_cancelled")
+
+        self.assertEqual(error_codes(transport), [])
+        self.assertTrue(pipeline.cancel_requested)
+        self.assertEqual(pipeline.transcribe_calls, 2)
+        self.assertEqual(pipeline.text_calls, 1)
+        self.assertEqual(transport.json[-1]["reason"], "stop_text")
+        self.assertEqual(transport.json[-1]["session_id"], session_id)
+        self.assertEqual(transport.json[-1]["turn_id"], current_turn_id)
+        self.assertEqual(transport.json[-1]["data"]["user_text"], "太吵了")
+        self.assertEqual(transport.json[-1]["data"]["probe_turn_id"], "probe_1")
+        self.assertEqual(session.snapshot().active_session_id, session_id)
+        self.assertIsNone(session.snapshot().current_turn_id)
+        self.assertFalse(transport.closed)
+        await close_session(session, running)
+
+    async def test_control_probe_normal_text_does_not_cancel_running_voice_job(self) -> None:
+        transport = FakeTransport()
+        pipeline = ScriptedBlockingTextPipeline(responses=["hello", "换个问题"])
+        session = DeviceSession(device_id="dev", pipeline=pipeline, transport=transport)
+        running = asyncio.create_task(session.run(connect_payload()))
+        await wait_until(lambda: len(transport.json) >= 1)
+
+        transport.push_json(hello_payload(cold_start_warmup=False))
+        await wait_until(lambda: len(transport.json) >= 3)
+        transport.push_json(audio_metadata(trace_id="first"))
+        transport.push_binary(b"\x00\x00")
+        await wait_until(lambda: pipeline.text_started.is_set())
+        current_turn_id = session.snapshot().current_turn_id
+
+        transport.push_json(audio_metadata(trace_id="probe", turn_id="probe_2", purpose="control_probe"))
+        transport.push_binary(b"\x01\x02")
+        await wait_until(lambda: transport.json[-1].get("event") == "control_probe_done")
+
+        self.assertEqual(error_codes(transport), [])
+        self.assertFalse(pipeline.cancel_requested)
+        self.assertEqual(pipeline.transcribe_calls, 2)
+        self.assertEqual(pipeline.text_calls, 1)
+        self.assertEqual(transport.json[-1]["turn_id"], "probe_2")
+        self.assertEqual(transport.json[-1]["data"]["intent_type"], "normal")
+        self.assertEqual(session.snapshot().current_turn_id, current_turn_id)
+        await close_session(session, running)
+
+    async def test_control_probe_empty_transcript_does_not_cancel_running_voice_job(self) -> None:
+        transport = FakeTransport()
+        pipeline = ScriptedBlockingTextPipeline(
+            responses=["hello", PipelineError("audio_empty_transcript", "ASR returned empty transcript")]
+        )
+        session = DeviceSession(device_id="dev", pipeline=pipeline, transport=transport)
+        running = asyncio.create_task(session.run(connect_payload()))
+        await wait_until(lambda: len(transport.json) >= 1)
+
+        transport.push_json(hello_payload(cold_start_warmup=False))
+        await wait_until(lambda: len(transport.json) >= 3)
+        transport.push_json(audio_metadata(trace_id="first"))
+        transport.push_binary(b"\x00\x00")
+        await wait_until(lambda: pipeline.text_started.is_set())
+        current_turn_id = session.snapshot().current_turn_id
+
+        transport.push_json(audio_metadata(trace_id="probe", turn_id="probe_3", purpose="control_probe"))
+        transport.push_binary(b"\x01\x02")
+        await wait_until(lambda: transport.json[-1].get("event") == "control_probe_done")
+
+        self.assertEqual(error_codes(transport), [])
+        self.assertFalse(pipeline.cancel_requested)
+        self.assertEqual(transport.json[-1]["data"]["reason"], "audio_empty_transcript")
+        self.assertEqual(session.snapshot().current_turn_id, current_turn_id)
+        await close_session(session, running)
+
     async def test_end_during_audio_turn_cancels_worker_and_closes(self) -> None:
         transport = FakeTransport()
         pipeline = BlockingTextPipeline(transcript="hello")
@@ -875,6 +961,21 @@ class BlockingTextPipeline(FakePipeline):
         await kwargs["send_chunk"](audio_chunk(kind="reply", text="late"))  # type: ignore[misc]
 
 
+class ScriptedBlockingTextPipeline(BlockingTextPipeline):
+    def __init__(self, *, responses: list[str | PipelineError]) -> None:
+        first = responses[0] if responses and isinstance(responses[0], str) else "hello"
+        super().__init__(transcript=first)
+        self.responses = responses
+
+    async def transcribe_audio(self, audio: AudioTurnInput) -> str:
+        self.transcribe_calls += 1
+        self.audio_bytes.append(audio.audio)
+        response = self.responses[min(self.transcribe_calls - 1, len(self.responses) - 1)]
+        if isinstance(response, PipelineError):
+            raise response
+        return response
+
+
 class BlockingSynthesisPipeline(BlockingTextPipeline):
     async def run_text_turn(self, **kwargs: object) -> None:
         self.text_calls += 1
@@ -930,8 +1031,15 @@ def hello_payload(*, session_id: str = SESSION_ID, cold_start_warmup: bool = Fal
     }
 
 
-def audio_metadata(*, trace_id: str = "trace", actual_bytes: int = 2, session_id: str = SESSION_ID, turn_id: str = TURN_ID) -> dict[str, object]:
-    return {
+def audio_metadata(
+    *,
+    trace_id: str = "trace",
+    actual_bytes: int = 2,
+    session_id: str = SESSION_ID,
+    turn_id: str = TURN_ID,
+    purpose: str | None = None,
+) -> dict[str, object]:
+    metadata: dict[str, object] = {
         "type": "audio",
         "session_id": session_id,
         "turn_id": turn_id,
@@ -943,6 +1051,9 @@ def audio_metadata(*, trace_id: str = "trace", actual_bytes: int = 2, session_id
         "actual_bytes": actual_bytes,
         "duration_ms": 1,
     }
+    if purpose is not None:
+        metadata["purpose"] = purpose
+    return metadata
 
 
 def audio_chunk(

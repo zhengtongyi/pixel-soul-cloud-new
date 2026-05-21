@@ -22,7 +22,16 @@ class PreAgentRouterTests(unittest.TestCase):
                 self.assertEqual(result.reason, "empty_text")
 
     def test_cancel_texts_are_control_only(self) -> None:
-        for text in ["取消", "停止", "停下", "别说了", "不要说了", "够了", "不用了", "算了", "stop", "cancel", "STOP", "Cancel"]:
+        for text in ["取消", "停止", "停下", "别说了", "不要说了", "够了", "不用了", "算了", "太吵了", "别吵了", "安静点", "声音太大", "stop", "cancel", "STOP", "Cancel"]:
+            with self.subTest(text=text):
+                result = route_pre_agent_text(text)
+
+                self.assertIs(result.should_call_agent, False)
+                self.assertEqual(result.intent_type, "stop")
+                self.assertEqual(result.reason, "cancel_text")
+
+    def test_short_cancel_sentences_are_control_only(self) -> None:
+        for text in ["你太吵了", "能不能停下", "请你别说了", "声音太大了。", "别吵了好吗"]:
             with self.subTest(text=text):
                 result = route_pre_agent_text(text)
 
@@ -65,7 +74,7 @@ class PreAgentRouterTests(unittest.TestCase):
         self.assertIsNone(result.reason)
 
     def test_contains_cancel_word_does_not_short_circuit(self) -> None:
-        for text in ["不是让你停下", "别停下，继续", "等会儿再停下", "我不是要暂停"]:
+        for text in ["不是让你停下", "先别停下", "不要停下", "别停下，继续", "等会儿再停下", "我不是要暂停"]:
             with self.subTest(text=text):
                 result = route_pre_agent_text(text)
 
@@ -95,7 +104,7 @@ class PreAgentRouterTests(unittest.TestCase):
         self.assertIsNotNone(result.agent_hint)
 
     def test_feedback_text_allows_terminal_punctuation(self) -> None:
-        result = route_pre_agent_text("你太吵了。")
+        result = route_pre_agent_text("我不喜欢你一直追问。")
 
         self.assertIs(result.should_call_agent, True)
         self.assertEqual(result.intent_type, "normal")
