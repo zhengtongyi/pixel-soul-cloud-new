@@ -1,0 +1,147 @@
+# 使用说明
+
+本文说明如何在本地运行 Pixel Soul Cloud gateway，并完成设备侧的最小交互。
+
+## 环境要求
+
+- Python 3.11 或兼容运行环境。
+- 安装 [requirements.txt](../requirements.txt) 中的核心依赖。
+- 主路径：本地无 Docker gateway，默认本地 stack 为 Qwen3-ASR + CosyVoice + gateway。
+- 可选：外部 ASR / Agent / TTS provider 服务。
+- 可选：ESP32-S3 设备或 WebSocket 客户端。
+
+核心依赖目前主要是 WebSocket gateway 所需的 `websockets`。本地 Qwen3-ASR 和 CosyVoice 是默认本地 stack 的 provider，真实 provider 可能需要各自独立环境；GPT-SoVITS 是可选 TTS provider。
+
+## 安装依赖
+
+本地无 Docker（主路径）：
+
+```bash
+./scripts/bootstrap_local_stack.sh
+```
+
+该脚本会安装 gateway 依赖、准备 Qwen3-ASR / CosyVoice 独立虚拟环境、下载或复用模型，并生成本地 provider config。模型和 venv 默认放在 `$PIXEL_SOUL_AI_HOME`，未设置时为 `/root/ai/servers`。
+
+仅运行 gateway 时可手工安装：
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Windows PowerShell：
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+## 启动本地 stack
+
+Linux / WSL：
+
+```bash
+./scripts/start_local_stack.sh
+./scripts/status_local_stack.sh
+```
+
+停止：
+
+```bash
+./scripts/stop_local_stack.sh
+```
+
+本地 stack 默认端口：
+
+```text
+Qwen3-ASR  http://127.0.0.1:8001
+CosyVoice  http://127.0.0.1:50000
+gateway    ws://0.0.0.0:8765
+```
+
+仅 gateway 手工启动：
+
+```bash
+python -m cloud_new.app.server
+```
+
+Windows PowerShell：
+
+```powershell
+python -m cloud_new.app.server
+```
+
+默认监听：
+
+```text
+ws://0.0.0.0:8765
+```
+
+可通过环境变量覆盖：
+
+```bash
+export CLOUD_NEW_HOST=0.0.0.0
+export CLOUD_NEW_PORT=8765
+export CLOUD_NEW_IDLE_TIMEOUT_S=60
+```
+
+## Docker Compose（可选）
+
+```bash
+cp .env.example .env
+docker compose build
+docker compose up -d
+docker compose logs -f pixel-soul-cloud
+```
+
+Docker Compose 只启动 gateway。默认 Docker 配置通过 `host.docker.internal` 访问宿主机上的 ASR / Agent / TTS provider；不会自动启动 Qwen3-ASR、CosyVoice、GPT-SoVITS 或其他外部模型服务。
+
+## 最小交互流程
+
+设备侧按以下顺序通信：
+
+```text
+1. 建立 WebSocket 连接
+2. 发送 connect JSON
+3. 接收 connect_ack
+4. 发送 hello JSON
+5. 接收 hello_ack 和可能的问候 audio_chunk
+6. 发送 audio JSON
+7. 紧跟发送 binary audio frame
+8. 接收一个或多个 audio_chunk JSON + binary PCM
+9. 接收 turn_done event
+10. 继续下一轮 audio，或发送 cancel/end
+```
+
+完整字段见 [WebSocket 协议](protocol.md)。
+
+## 设备侧注意事项
+
+- `device_id` 必须形如 `device_aabbccddeeff`。
+- `connect` 是连接身份确认，不等于 AI session 开始。
+- `hello` 创建 active session。
+- `audio` JSON 后必须紧跟 binary 音频。
+- `audio_chunk` JSON 后会紧跟 binary PCM。
+- `cancel` 只取消当前 voice job，不结束 active session。
+- `end` 结束 active session。
+
+## 音频格式
+
+| 方向 | 支持值 |
+|---|---|
+| 输入格式 | `pcm_s16le`、`wav` |
+| 输出格式 | `pcm_s16le` |
+| 采样率 | `16000`、`24000`、`48000` |
+| 声道 | `1` |
+| 位深 | `16` |
+
+设备应按 `connect_ack.output_audio_config` 和 `audio_chunk` 元数据播放下行 PCM。
+
+## 下一步
+
+- 对接设备协议：阅读 [WebSocket 协议](protocol.md)。
+- 配置真实 provider：阅读 [配置说明](configuration.md) 和 [Provider 说明](providers.md)。
+- 部署 gateway：优先阅读 [部署说明](deployment.md) 的本地无 Docker 路径；Docker Compose 仅作为可选路径。
+- 验证修改：阅读 [测试说明](testing.md)。

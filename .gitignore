@@ -21,6 +21,16 @@ cloud_new/clients/tts_client/tts_client.config.json
 cloud_new/clients/agent_client/agent_client.config.json
 cloud_new/clients/tts_client/voice/*liangzi*
 
+# Local no-Docker generated files
+deploy/local/config/
+deploy/local/logs/
+deploy/local/run/
+deploy/local/local_stack.env
+local_providers/
+Qwen3-ASR/
+CosyVoice/
+GPT-SoVITS/
+
 # Local model weights
 cloud_new/clients/models/
 models/
