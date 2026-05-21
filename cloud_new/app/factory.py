@@ -1,14 +1,32 @@
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from pathlib import Path
 
-from cloud_new.app.device_session import DeviceAudioConfig, DeviceSession, DeviceWebSocketTransport
+from cloud_new.app.device_session import (
+    DeviceAudioConfig,
+    DeviceSession,
+    DeviceWebSocketTransport,
+    StreamingAsrEvent,
+    StreamingAsrMetadata,
+    StreamingAsrSessionFactory,
+)
 from cloud_new.app.gateway import DeviceSessionFactory, Gateway, StartupHook
 from cloud_new.clients.agent_client import AgentClient, create_agent_client_from_config_file
-from cloud_new.clients.asr_client import AsrClient, create_asr_client_from_config_file
+from cloud_new.clients.asr_client import (
+    ASR_PROVIDER_BUSY,
+    AsrClient,
+    AsrClientConfig,
+    AsrError,
+    Qwen3ApiAsrConfig,
+    Qwen3StreamingApiAsrClient,
+    Qwen3StreamingApiAsrConfig,
+    create_asr_client_from_config_file,
+    load_asr_client_config,
+)
 from cloud_new.clients.tts_client import TtsClient, create_tts_client_from_config_file
-from cloud_new.pipeline import VoicePipeline, VoicePipelineConfig
+from cloud_new.pipeline import PipelineError, VoicePipeline, VoicePipelineConfig
 
 
 def create_device_session_factory(
@@ -17,6 +35,7 @@ def create_device_session_factory(
     agent_client: AgentClient,
     tts_client: TtsClient,
     pipeline_config: VoicePipelineConfig | None = None,
+    streaming_asr_factory: StreamingAsrSessionFactory | None = None,
 ) -> DeviceSessionFactory:
     """创建 Gateway 需要的 session factory；每个设备连接独立 VoicePipeline。"""
 
@@ -40,6 +59,7 @@ def create_device_session_factory(
             transport=transport,
             audio_config=audio_config,
             idle_timeout_s=idle_timeout_s,
+            streaming_asr_factory=streaming_asr_factory,
         )
 
     return factory
@@ -65,6 +85,7 @@ def create_gateway(
     agent_client: AgentClient,
     tts_client: TtsClient,
     pipeline_config: VoicePipelineConfig | None = None,
+    streaming_asr_factory: StreamingAsrSessionFactory | None = None,
     idle_timeout_s: float | None = None,
     startup_hooks: list[StartupHook] | None = None,
 ) -> Gateway:
@@ -74,6 +95,7 @@ def create_gateway(
             agent_client=agent_client,
             tts_client=tts_client,
             pipeline_config=pipeline_config,
+            streaming_asr_factory=streaming_asr_factory,
         ),
         idle_timeout_s=idle_timeout_s,
         startup_hooks=startup_hooks,
@@ -91,11 +113,13 @@ def create_gateway_from_config_files(
     asr_client = create_asr_client_from_config_file(asr_config_path)
     agent_client = create_agent_client_from_config_file(agent_config_path)
     tts_client = create_tts_client_from_config_file(tts_config_path)
+    streaming_asr_factory = _create_streaming_asr_factory_from_config_file(asr_config_path)
     return create_gateway(
         asr_client=asr_client,
         agent_client=agent_client,
         tts_client=tts_client,
         pipeline_config=pipeline_config,
+        streaming_asr_factory=streaming_asr_factory,
         idle_timeout_s=idle_timeout_s,
         startup_hooks=_client_startup_hooks(tts_client),
     )
@@ -106,3 +130,102 @@ def _client_startup_hooks(tts_client: TtsClient) -> list[StartupHook]:
     if not callable(starter):
         return []
     return [starter]
+
+
+def _create_streaming_asr_factory_from_config_file(path: str | Path | None) -> StreamingAsrSessionFactory | None:
+    if not _env_enabled("PIXEL_SOUL_ASR_STREAMING"):
+        return None
+
+    config = load_asr_client_config(path)
+    if not _is_qwen3_api_provider(config):
+        raise PipelineError("asr_failed", f"streaming ASR requires qwen3_api provider, got {config.provider}")
+
+    qwen3_default = Qwen3ApiAsrConfig()
+    streaming_default = Qwen3StreamingApiAsrConfig()
+    client = Qwen3StreamingApiAsrClient(
+        Qwen3StreamingApiAsrConfig(
+            base_url=config.url or qwen3_default.base_url,
+            language=config.language,
+            timeout_s=config.timeout_s if config.timeout_s is not None else streaming_default.timeout_s,
+        )
+    )
+
+    def factory(metadata: StreamingAsrMetadata) -> _Qwen3StreamingAsrSession:
+        return _Qwen3StreamingAsrSession(client=client, metadata=metadata)
+
+    return factory
+
+
+def _env_enabled(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _is_qwen3_api_provider(config: AsrClientConfig) -> bool:
+    return config.provider.strip().lower() in {"qwen3_api", "qwen3-api", "qwen3_asr_api", "qwen3-asr-api"}
+
+
+class _Qwen3StreamingAsrSession:
+    """DeviceSession streaming 协议到 Qwen3-ASR HTTP streaming wrapper 的适配。"""
+
+    def __init__(self, *, client: Qwen3StreamingApiAsrClient, metadata: StreamingAsrMetadata) -> None:
+        self._client = client
+        self._metadata = metadata
+        self._provider_session_id: str | None = None
+        self._last_partial_text = ""
+
+    async def accept_audio(self, pcm: bytes) -> list[StreamingAsrEvent]:
+        try:
+            await self._ensure_started()
+            assert self._provider_session_id is not None
+            payload = await self._client.send_chunk(
+                session_id=self._provider_session_id,
+                pcm=pcm,
+                audio_format=self._metadata.upload.audio_format,
+            )
+        except AsrError as exc:
+            raise _pipeline_error_from_asr(exc) from exc
+        return self._events_from_payload(payload, force_final=False)
+
+    async def finish(self, *, reason: str | None) -> list[StreamingAsrEvent]:
+        if self._provider_session_id is None:
+            return []
+        try:
+            payload = await self._client.finish(session_id=self._provider_session_id)
+            self._provider_session_id = None
+        except AsrError as exc:
+            raise _pipeline_error_from_asr(exc) from exc
+        return self._events_from_payload(payload, force_final=True)
+
+    async def close(self) -> None:
+        if self._provider_session_id is None:
+            return
+        session_id = self._provider_session_id
+        self._provider_session_id = None
+        await self._client.cancel(session_id=session_id)
+
+    async def _ensure_started(self) -> None:
+        if self._provider_session_id is not None:
+            return
+        payload = await self._client.start()
+        session_id = payload.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            raise PipelineError("asr_failed", "streaming ASR start response missing session_id")
+        self._provider_session_id = session_id
+
+    def _events_from_payload(self, payload: dict[str, object], *, force_final: bool) -> list[StreamingAsrEvent]:
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return []
+
+        stripped = text.strip()
+        if force_final or payload.get("final") is True:
+            return [StreamingAsrEvent(event_type="final", text=stripped)]
+        if stripped == self._last_partial_text:
+            return []
+        self._last_partial_text = stripped
+        return [StreamingAsrEvent(event_type="partial", text=stripped)]
+
+
+def _pipeline_error_from_asr(exc: AsrError) -> PipelineError:
+    code = ASR_PROVIDER_BUSY if exc.code == ASR_PROVIDER_BUSY else "asr_failed"
+    return PipelineError(code, exc.message)

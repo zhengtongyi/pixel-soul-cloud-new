@@ -73,7 +73,7 @@ fi
 start_service asr "$ASR_PORT" "$LOG_DIR/asr.log" \
   env PYTHONPATH="$QWEN3_REPO:$ROOT_DIR/deploy/local" \
       QWEN3_ASR_MODEL_DIR="$QWEN3_MODEL_DIR" \
-      "$(venv_python "$ASR_VENV")" -m uvicorn qwen3_asr_wrapper:app --host 0.0.0.0 --port "$ASR_PORT"
+      "$(venv_python "$ASR_VENV")" -m uvicorn "$ASR_WRAPPER_MODULE" --host 0.0.0.0 --port "$ASR_PORT"
 wait_http_health asr "http://127.0.0.1:${ASR_PORT}/health"
 
 start_service tts "$TTS_PORT" "$LOG_DIR/tts.log" \

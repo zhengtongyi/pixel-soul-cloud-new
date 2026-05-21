@@ -61,9 +61,8 @@
   },
   "audio_interrupt2.wav": {
     "text": "别说了讲短一点",
-    "intent_type": "stop",
-    "should_call_agent": false,
-    "reason": "cancel_text"
+    "intent_type": "normal",
+    "should_call_agent": true
   },
   "audio_noise_keyboard.wav": {
     "text": "",

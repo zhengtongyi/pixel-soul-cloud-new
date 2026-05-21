@@ -19,8 +19,13 @@ create_venv() {
 pip_install() {
   local venv="$1"
   shift
-  "$(venv_python "$venv")" -m pip install -U pip -i "${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}"
-  "$(venv_python "$venv")" -m pip install -i "${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}" "$@"
+  local index_url="${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}"
+  "$(venv_python "$venv")" -m pip install -U pip -i "$index_url"
+  if command -v uv >/dev/null 2>&1; then
+    uv pip install --python "$(venv_python "$venv")" --index-url "$index_url" "$@"
+    return
+  fi
+  "$(venv_python "$venv")" -m pip install --prefer-binary -i "$index_url" "$@"
 }
 
 clone_repo() {
@@ -138,7 +143,15 @@ pip_install "$GATEWAY_VENV" -r "$ROOT_DIR/requirements.txt"
 
 clone_repo "$QWEN3_REPO_URL" "$QWEN3_REPO"
 create_venv "$ASR_VENV"
-pip_install "$ASR_VENV" -e "$QWEN3_REPO" fastapi "uvicorn[standard]" python-multipart modelscope torch torchaudio soundfile librosa
+if [[ "${PIXEL_SOUL_ASR_STREAMING:-0}" == "1" ]]; then
+  pip_install "$ASR_VENV" -e "$QWEN3_REPO" fastapi "uvicorn[standard]" python-multipart modelscope soundfile librosa
+else
+  pip_install "$ASR_VENV" -e "$QWEN3_REPO" fastapi "uvicorn[standard]" python-multipart modelscope torch torchaudio soundfile librosa
+fi
+if [[ "${PIXEL_SOUL_ASR_STREAMING:-0}" == "1" ]]; then
+  # vLLM 对 torch/torchaudio 有严格版本要求，streaming 模式必须让 vLLM 决定依赖版本。
+  pip_install "$ASR_VENV" "vllm==0.14.0"
+fi
 download_model "$ASR_VENV" "$QWEN3_MODEL_ID" "$QWEN3_MODEL_DIR"
 
 clone_repo "$COSYVOICE_REPO_URL" "$COSYVOICE_REPO"

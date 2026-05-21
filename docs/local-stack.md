@@ -93,6 +93,8 @@ PYTHONPATH=<CosyVoice>:<CosyVoice>/third_party/Matcha-TTS:<repo>/deploy/local
 | `ASR_HOME` | `$PIXEL_SOUL_AI_HOME/qwen3-asr` | ASR server runtime 目录。 |
 | `TTS_HOME` | `$PIXEL_SOUL_AI_HOME/cosyvoice` | TTS server runtime 目录。 |
 | `PIXEL_SOUL_ASR_PORT` | `8001` | Qwen3-ASR wrapper 端口。 |
+| `PIXEL_SOUL_ASR_STREAMING` | `0` | 设置为 `1` 时启动 `qwen3_asr_streaming_wrapper:app`，并让 gateway 的设备 streaming 协议接入该 endpoint；one-shot endpoint 仍保留。 |
+| `PIXEL_SOUL_ASR_WRAPPER_MODULE` | 自动选择 | 显式覆盖 ASR uvicorn app；未设置时按 `PIXEL_SOUL_ASR_STREAMING` 选择 wrapper。 |
 | `PIXEL_SOUL_TTS_PORT` | `50000` | CosyVoice wrapper 端口。 |
 | `PIXEL_SOUL_GATEWAY_PORT` | `8765` | gateway WebSocket 端口。 |
 | `PIXEL_SOUL_LOCAL_AGENT_PROVIDER` | `mock` | 本地 stack 默认 Agent provider。 |
@@ -128,6 +130,14 @@ export API_SERVER_KEY=...
 - ASR：上传默认 wav，要求返回非空 transcript。
 - TTS：输入 `你好`，要求返回非空 wav。
 - gateway：通过真实 WebSocket 完成 `connect -> hello -> audio -> audio_chunk + binary`。
+
+启用 streaming ASR wrapper：
+
+```bash
+PIXEL_SOUL_ASR_STREAMING=1 ./scripts/start_local_stack.sh
+```
+
+该开关同时切换本地 Qwen3-ASR provider wrapper 和 gateway 的 streaming ASR client。设备 WebSocket 的 streaming ASR 协议见 [协议说明](protocol.md)，旧 one-shot `audio` 路径仍可作为回滚路径。
 
 默认 ASR wav：
 

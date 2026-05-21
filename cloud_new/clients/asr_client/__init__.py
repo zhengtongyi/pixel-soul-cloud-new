@@ -18,6 +18,7 @@ from .config import load_asr_client_config
 from .factory import AsrClientConfig, create_asr_client, create_asr_client_from_config_file
 from .client_qwen3_api import Qwen3ApiAsrClient, Qwen3ApiAsrConfig
 from .client_qwen3_local import Qwen3LocalAsrClient, Qwen3LocalAsrConfig
+from .client_qwen3_streaming_api import Qwen3StreamingApiAsrClient, Qwen3StreamingApiAsrConfig
 from .types import AsrAudioMetadata, AsrProviderInfo, AsrRequest, AsrResult, AsrSegment, AsrTiming
 
 __all__ = [
@@ -46,6 +47,8 @@ __all__ = [
     "Qwen3LocalAsrConfig",
     "Qwen3ApiAsrClient",
     "Qwen3ApiAsrConfig",
+    "Qwen3StreamingApiAsrClient",
+    "Qwen3StreamingApiAsrConfig",
     "create_asr_client",
     "create_asr_client_from_config_file",
     "load_asr_client_config",

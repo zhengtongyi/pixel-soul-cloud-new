@@ -36,6 +36,8 @@ ASR client 接收设备上传的音频，输出 transcript 和 provider timing�
 - 配置项包括 `url`、`model`、`language`、`timeout_s`、`max_queue_size`。
 - 适合 Docker gateway 访问宿主机或远端 provider。
 - 本地 stack 默认通过 `deploy/local/qwen3_asr_wrapper.py` 暴露 `/v1/audio/transcriptions` 和 `/health`。
+- 设置 `PIXEL_SOUL_ASR_STREAMING=1` 时，本地 stack 改用 `deploy/local/qwen3_asr_streaming_wrapper.py`，额外暴露 `/v1/audio/streaming/start`、`/chunk`、`/finish` 和 `DELETE /session/{session_id}`；该 wrapper 依赖 Qwen3-ASR vLLM runtime，同时保留 `/v1/audio/transcriptions` 作为回滚路径。
+- 同一开关也会让 gateway 为 `DeviceSession` 注入 Qwen3 streaming HTTP client；设备走 `audio_stream_start + binary PCM` 时会实时调用 streaming endpoint，不再等 `audio_stream_end` 后才 one-shot 转写。
 
 ### `qwen3_local`
 

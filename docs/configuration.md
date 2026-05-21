@@ -93,6 +93,8 @@ export AGENT_MODEL=deepseek-v4-flash
 | `ASR_HOME` | ASR server runtime 目录。 |
 | `TTS_HOME` | TTS server runtime 目录。 |
 | `PIXEL_SOUL_ASR_PORT` | Qwen3-ASR wrapper 端口。 |
+| `PIXEL_SOUL_ASR_STREAMING` | 设置为 `1` 时，本地 stack 启动 streaming ASR wrapper，并让 gateway 的设备 streaming 协议接入该 wrapper。 |
+| `PIXEL_SOUL_ASR_WRAPPER_MODULE` | 显式覆盖 ASR uvicorn app module。 |
 | `PIXEL_SOUL_TTS_PORT` | CosyVoice wrapper 端口。 |
 | `PIXEL_SOUL_GATEWAY_PORT` | gateway WebSocket 端口。 |
 | `QWEN3_REPO` | 显式指定 Qwen3-ASR 仓库目录。 |

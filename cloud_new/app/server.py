@@ -24,11 +24,23 @@ class WebSocketTransport:
         self._connection = connection
         self._closed = False
 
+    async def recv_frame(self, timeout_s: float | None = None) -> dict[str, object] | bytes:
+        frame = await self._recv_frame(timeout_s=timeout_s)
+        if isinstance(frame, bytes):
+            return frame
+        if not isinstance(frame, str):
+            await self._fail("invalid_frame_type", "WebSocket frame must be text JSON or binary audio")
+            raise ConnectionError("WebSocket frame must be text JSON or binary audio")
+        return await self._decode_json_frame(frame)
+
     async def recv_json(self, timeout_s: float | None = None) -> dict[str, object]:
         frame = await self._recv_frame(timeout_s=timeout_s)
         if not isinstance(frame, str):
             await self._fail("invalid_frame_type", "JSON frame must be text")
             raise ConnectionError("JSON frame must be text")
+        return await self._decode_json_frame(frame)
+
+    async def _decode_json_frame(self, frame: str) -> dict[str, object]:
         try:
             payload = json.loads(frame)
         except json.JSONDecodeError as exc:

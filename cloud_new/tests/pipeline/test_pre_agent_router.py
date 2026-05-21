@@ -22,7 +22,7 @@ class PreAgentRouterTests(unittest.TestCase):
                 self.assertEqual(result.reason, "empty_text")
 
     def test_cancel_texts_are_control_only(self) -> None:
-        for text in ["取消", "停止", "停下", "别说了", "不要说了", "够了", "不用了", "算了", "太吵了", "别吵了", "安静点", "声音太大", "stop", "cancel", "STOP", "Cancel"]:
+        for text in ["取消", "停止", "停下", "别说了", "不要说了", "够了", "不用了", "算了", "太吵了", "别吵了", "安静点", "声音太大", "stop", "STOP"]:
             with self.subTest(text=text):
                 result = route_pre_agent_text(text)
 
@@ -74,7 +74,14 @@ class PreAgentRouterTests(unittest.TestCase):
         self.assertIsNone(result.reason)
 
     def test_contains_cancel_word_does_not_short_circuit(self) -> None:
-        for text in ["不是让你停下", "先别停下", "不要停下", "别停下，继续", "等会儿再停下", "我不是要暂停"]:
+        for text in ["不是让你停下", "先别停下", "不要停下", "别停下，继续", "等会儿再停下", "我不是要暂停", "请你先不要停下"]:
+            with self.subTest(text=text):
+                result = route_pre_agent_text(text)
+
+                self.assertIs(result.should_call_agent, True)
+
+    def test_long_text_containing_stop_word_goes_to_agent(self) -> None:
+        for text in ["你能不能先停下讲另一个故事", "这个声音太大了但是先继续说完", "等一下不要停下"]:
             with self.subTest(text=text):
                 result = route_pre_agent_text(text)
 

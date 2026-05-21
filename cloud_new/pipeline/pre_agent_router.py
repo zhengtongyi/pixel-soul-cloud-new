@@ -86,7 +86,7 @@ _FEEDBACK_HINTS = {
 
 _ROUTE_EDGE_PUNCTUATION = "。！？!?；;，,、."
 _ROUTE_DROP_CHARS = set(_ROUTE_EDGE_PUNCTUATION + " \t\r\n")
-_SHORT_STOP_MATCH_MAX_CHARS = 10
+_SHORT_STOP_MATCH_MAX_CHARS = 5
 
 
 def route_pre_agent_text(user_text: str) -> PreAgentRouteResult:
@@ -146,14 +146,15 @@ def _strip_route_edge_punctuation(text: str) -> str:
 
 def _is_stop_text(route_text: str, normalized_key: str) -> bool:
     """短句内命中停止词才取消；否定句和较长普通句继续交给 Agent。"""
-    if normalized_key in _STOP_TEXTS:
-        return True
-
     compact = _compact_route_text(route_text)
-    if not compact or len(compact) > _SHORT_STOP_MATCH_MAX_CHARS:
+    if not compact:
         return False
     if any(text in compact for text in _STOP_NEGATION_TEXTS):
         return False
+    if len(compact) > _SHORT_STOP_MATCH_MAX_CHARS:
+        return False
+    if normalized_key in _STOP_TEXTS:
+        return True
     return any(text in compact for text in _STOP_TEXTS)
 
 

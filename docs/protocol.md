@@ -91,6 +91,33 @@ binary payload 的长度应与 `actual_bytes` 一致；音频格式必须匹配 
 
 `purpose=control_probe` 用于播放/思考中的打断确认：Cloud 只执行 ASR + pre-agent route，不进入 Agent/TTS。命中停止短句时下发 `turn_cancelled`；未命中时下发 `control_probe_done`，保持当前回复继续。
 
+### `audio_stream_start` + binary... + `audio_stream_end`
+
+第一阶段流式 ASR 主路径。`connect` 仍负责协商输入音频格式；`audio_stream_start` 后连续 binary frame 都按 `connect.input_audio_config` 解释，当前固件对齐格式为 `pcm_s16le / 16000 / mono / 16-bit`。
+
+```json
+{
+  "type": "audio_stream_start",
+  "session_id": "sess_001",
+  "turn_id": "turn_001",
+  "stream_id": "stream_001",
+  "trace_id": "optional-trace-id"
+}
+```
+
+结束当前 stream：
+
+```json
+{
+  "type": "audio_stream_end",
+  "session_id": "sess_001",
+  "stream_id": "stream_001",
+  "reason": "user_done"
+}
+```
+
+没有 active stream 时收到 binary frame，Cloud 返回协议错误；已有 active stream 时，binary frame 进入当前流式 ASR session。旧版 one-shot `audio + binary` 和 `purpose=control_probe` 保留作为回滚路径。
+
 ### `cancel`
 
 取消当前 voice job，保留 active session。
@@ -172,6 +199,26 @@ binary payload 的长度应与 `actual_bytes` 一致；音频格式必须匹配 
 
 `turn_cancelled` 可能由设备上行 `cancel` 触发，也可能由 `control_probe` 识别到 `停下 / 别说了 / 太吵了` 等停止短句触发。停止短句触发时，`reason` 为 `stop_text`，`data.user_text` 带 ASR 文本。
 
+流式 ASR 进展也通过 `event` 下发：
+
+```json
+{
+  "type": "event",
+  "event": "asr_partial",
+  "device_id": "device_aabbccddeeff",
+  "session_id": "sess_001",
+  "turn_id": "turn_001",
+  "stream_id": "stream_001",
+  "trace_id": "optional-trace-id",
+  "data": {
+    "user_text": "你好",
+    "text": "你好"
+  }
+}
+```
+
+`asr_final` 使用同一结构。LISTENING 状态收到 final transcript 后进入现有 `Pre-Agent Router -> Agent -> TTS -> audio_chunk/turn_done`；THINKING/SPEAKING 忙时只识别短 stop intent，命中后取消当前 turn 并下发 `turn_cancelled(reason=stop_text)`，非 stop 长句只记录并忽略，不排队。
+
 ### `audio_chunk` + binary PCM
 
 Cloud 下发一段可播放音频。`audio_chunk` JSON 后紧跟 binary PCM。
@@ -245,6 +292,11 @@ Cloud 下发一段可播放音频。`audio_chunk` JSON 后紧跟 binary PCM。
 }
 ```
 
+Cloud 主动流式超时时只发送一帧 `disconnect` 后关闭连接，不再补发 `session_ended`：
+
+- `audio_stream_idle_timeout`：active stream 45 秒没有收到音频 frame。
+- `asr_text_timeout`：active stream 120 秒内没有产出 final transcript。
+
 ## 状态语义
 
 ```text
@@ -259,6 +311,7 @@ connected
 - `connect` 只确认连接身份和音频能力，不等同于 AI session 开始。
 - `hello` 创建 active session，并可能触发冷启动问候。
 - `audio` 只在 active session 内有效。
+- `audio_stream_start` 创建当前上行音频流，`audio_stream_end` 结束并触发 final transcript 处理。
 - `cancel` 取消当前 voice job，session 保持可用。
 - `end` 结束 active session。
 - 同一 `device_id` 新连接创建成功后，旧连接会被替换。

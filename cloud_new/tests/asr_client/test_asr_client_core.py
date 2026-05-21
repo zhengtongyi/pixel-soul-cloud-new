@@ -9,6 +9,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib import parse
 
 from cloud_new.clients.asr_client import (
     ASR_CLIENT_CLOSED,
@@ -23,6 +24,8 @@ from cloud_new.clients.asr_client import (
     AsrRequest,
     Qwen3LocalAsrClient,
     Qwen3LocalAsrConfig,
+    Qwen3StreamingApiAsrClient,
+    Qwen3StreamingApiAsrConfig,
     create_asr_client,
 )
 from cloud_new.clients.asr_client.config import load_asr_client_config
@@ -462,6 +465,31 @@ class Qwen3ApiAsrClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(server.paths, ["/v1/audio/transcriptions"])
         self.assertIn("multipart/form-data", server.content_types[0])
 
+    async def test_qwen3_streaming_api_uses_streaming_endpoints(self) -> None:
+        with _Qwen3StreamingApiMockServer() as server:
+            client = Qwen3StreamingApiAsrClient(
+                Qwen3StreamingApiAsrConfig(base_url=server.base_url, language="zh-CN", timeout_s=5)
+            )
+
+            start = await client.start()
+            chunk = await client.send_chunk(session_id="stream_1", pcm=b"\x01\x00", audio_format="pcm_s16le")
+            finish = await client.finish(session_id="stream_1")
+            await client.cancel(session_id="stream_1")
+
+        self.assertEqual(start["session_id"], "stream_1")
+        self.assertEqual(chunk["text"], "你")
+        self.assertEqual(finish["text"], "你好")
+        self.assertEqual(server.chunk_bodies, [b"\x01\x00"])
+        self.assertEqual(
+            [parse.urlsplit(path).path for path in server.paths],
+            [
+                "/v1/audio/streaming/start",
+                "/v1/audio/streaming/chunk",
+                "/v1/audio/streaming/finish",
+                "/v1/audio/streaming/session/stream_1",
+            ],
+        )
+
 
 async def _unlink_path(path: Path) -> None:
     path.unlink(missing_ok=True)
@@ -525,6 +553,65 @@ class _Qwen3ApiMockServer:
                         "bytes_len": len(body),
                     }
                 ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, _format: str, *_args: object) -> None:
+                return
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
+        assert self._server is not None
+        self._server.shutdown()
+        self._server.server_close()
+
+
+class _Qwen3StreamingApiMockServer:
+    def __init__(self) -> None:
+        self.paths: list[str] = []
+        self.chunk_bodies: list[bytes] = []
+        self._server: ThreadingHTTPServer | None = None
+
+    @property
+    def base_url(self) -> str:
+        assert self._server is not None
+        host, port = self._server.server_address
+        return f"http://{host}:{port}"
+
+    def __enter__(self) -> "_Qwen3StreamingApiMockServer":
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                owner.paths.append(self.path)
+                path = parse.urlsplit(self.path).path
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                if path == "/v1/audio/streaming/start":
+                    self._json({"session_id": "stream_1"})
+                    return
+                if path == "/v1/audio/streaming/chunk":
+                    owner.chunk_bodies.append(body)
+                    self._json({"session_id": "stream_1", "text": "你", "final": False})
+                    return
+                if path == "/v1/audio/streaming/finish":
+                    self._json({"session_id": "stream_1", "text": "你好", "final": True})
+                    return
+                self.send_error(404)
+
+            def do_DELETE(self) -> None:
+                owner.paths.append(self.path)
+                self._json({"session_id": "stream_1", "cancelled": True})
+
+            def _json(self, payload: dict[str, object]) -> None:
+                data = json.dumps(payload).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))

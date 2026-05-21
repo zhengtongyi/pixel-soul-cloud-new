@@ -864,28 +864,33 @@ class RecordingTransport:
     def __init__(self) -> None:
         self.json: list[dict[str, object]] = []
         self.binary: list[bytes] = []
-        self._json_in: asyncio.Queue[dict[str, object] | None] = asyncio.Queue()
-        self._binary_in: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._frames_in: asyncio.Queue[dict[str, object] | bytes | None] = asyncio.Queue()
 
     def push_json(self, payload: dict[str, object]) -> None:
-        self._json_in.put_nowait(payload)
+        self._frames_in.put_nowait(payload)
 
     def push_binary(self, payload: bytes) -> None:
-        self._binary_in.put_nowait(payload)
+        self._frames_in.put_nowait(payload)
 
-    async def recv_json(self, timeout_s: float | None = None) -> dict[str, object]:
+    async def recv_frame(self, timeout_s: float | None = None) -> dict[str, object] | bytes:
         if timeout_s is None:
-            payload = await self._json_in.get()
+            payload = await self._frames_in.get()
         else:
-            payload = await asyncio.wait_for(self._json_in.get(), timeout=timeout_s)
+            payload = await asyncio.wait_for(self._frames_in.get(), timeout=timeout_s)
         if payload is None:
             raise EOFError("websocket closed")
         return payload
 
+    async def recv_json(self, timeout_s: float | None = None) -> dict[str, object]:
+        payload = await self.recv_frame(timeout_s=timeout_s)
+        if not isinstance(payload, dict):
+            raise ConnectionError("JSON frame must be text")
+        return payload
+
     async def recv_binary(self) -> bytes:
-        payload = await self._binary_in.get()
-        if payload is None:
-            raise EOFError("websocket closed")
+        payload = await self.recv_frame()
+        if not isinstance(payload, bytes):
+            raise ConnectionError("audio frame must be binary")
         return payload
 
     async def send_json(self, payload: dict[str, object]) -> None:
@@ -895,8 +900,7 @@ class RecordingTransport:
         self.binary.append(payload)
 
     async def close(self) -> None:
-        self._json_in.put_nowait(None)
-        self._binary_in.put_nowait(None)
+        self._frames_in.put_nowait(None)
 
     def audio_chunk_jsons(self) -> list[dict[str, object]]:
         return [payload for payload in self.json if payload.get("type") == "audio_chunk"]

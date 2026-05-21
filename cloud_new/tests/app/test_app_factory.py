@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from cloud_new.app import DeviceAudioConfig, DeviceAudioStreamConfig, DeviceSession, Gateway
 from cloud_new.app.factory import create_device_session_factory, create_gateway, create_gateway_from_config_files
+from cloud_new.clients.asr_client import AsrClientConfig
 from cloud_new.pipeline import VoicePipelineConfig
 
 
@@ -111,6 +112,35 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(session._pipeline._agent_client, agent_client)
         self.assertIs(session._pipeline._tts_client, tts_client)
 
+    async def test_create_gateway_from_config_files_enables_streaming_asr_factory(self) -> None:
+        asr_client = object()
+        agent_client = object()
+        tts_client = object()
+        streaming_client = object()
+
+        with (
+            patch.dict("os.environ", {"PIXEL_SOUL_ASR_STREAMING": "1"}),
+            patch("cloud_new.app.factory.create_asr_client_from_config_file", return_value=asr_client),
+            patch("cloud_new.app.factory.create_agent_client_from_config_file", return_value=agent_client),
+            patch("cloud_new.app.factory.create_tts_client_from_config_file", return_value=tts_client),
+            patch(
+                "cloud_new.app.factory.load_asr_client_config",
+                return_value=AsrClientConfig(provider="qwen3_api", url="http://127.0.0.1:8001", timeout_s=5),
+            ),
+            patch("cloud_new.app.factory.Qwen3StreamingApiAsrClient", return_value=streaming_client) as streaming_cls,
+        ):
+            gateway = create_gateway_from_config_files()
+
+        session = gateway._device_session_factory(
+            device_id="device_aabbccddeeff",
+            transport=FakeGatewayWebSocket([]),
+            audio_config=DeviceAudioConfig(),
+            idle_timeout_s=3.0,
+        )
+        self.assertIsInstance(session, DeviceSession)
+        self.assertIsNotNone(session._streaming_asr_factory)
+        streaming_cls.assert_called_once()
+
 
 class FakeGatewayWebSocket:
     def __init__(self, incoming_json: list[object]) -> None:
@@ -123,6 +153,9 @@ class FakeGatewayWebSocket:
         if not self.incoming_json:
             raise EOFError("no more json")
         return self.incoming_json.pop(0)
+
+    async def recv_frame(self, timeout_s: float | None = None) -> object:
+        return await self.recv_json(timeout_s=timeout_s)
 
     async def recv_binary(self) -> bytes:
         return b""

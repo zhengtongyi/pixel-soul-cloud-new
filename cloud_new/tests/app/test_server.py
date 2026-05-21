@@ -68,6 +68,14 @@ class WebSocketTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload, b"\x01\x02")
         self.assertFalse(connection.closed)
 
+    async def test_recv_frame_accepts_mixed_text_json_and_binary(self) -> None:
+        connection = FakeConnection([json.dumps({"type": "audio_stream_start"}), b"\x01\x02"])
+        transport = WebSocketTransport(connection)
+
+        self.assertEqual(await transport.recv_frame(), {"type": "audio_stream_start"})
+        self.assertEqual(await transport.recv_frame(), b"\x01\x02")
+        self.assertFalse(connection.closed)
+
     async def test_recv_binary_rejects_text_frame(self) -> None:
         connection = FakeConnection([json.dumps({"type": "audio"})])
         transport = WebSocketTransport(connection)
