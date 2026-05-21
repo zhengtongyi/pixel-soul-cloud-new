@@ -74,7 +74,7 @@ Compose 只启动 gateway，默认通过 `host.docker.internal` 访问宿主机 
 | [docs/providers.md](docs/providers.md) | ASR / Agent / TTS provider 支持矩阵。 |
 | [docs/testing.md](docs/testing.md) | unittest、mock 测试和 real smoke 策略。 |
 
-历史需求、阶段设计和旧维护笔记保存在 [docs/archive/](docs/archive/)，仅作背景参考。
+模块过程文档与源码同目录，主要记录各模块的具体职责、逻辑说明和实现演进。历史需求、阶段设计和旧维护笔记保存在 [docs/archive/](docs/archive/)，仅作背景参考。
 
 ## 目录结构
 
