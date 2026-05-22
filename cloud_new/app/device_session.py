@@ -8,6 +8,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from cloud_new.audio import AudioEndpointDetector, create_endpoint_detector
 from cloud_new.pipeline.pre_agent_router import route_pre_agent_text
 from cloud_new.pipeline.types import (
     AudioTurnInput,
@@ -113,12 +114,14 @@ class StreamingAsrSession(Protocol):
 
 
 StreamingAsrSessionFactory = Callable[[StreamingAsrMetadata], StreamingAsrSession]
+EndpointDetectorFactory = Callable[[DeviceAudioStreamConfig], AudioEndpointDetector]
 
 
 @dataclass
 class _ActiveAudioStream:
     metadata: StreamingAsrMetadata
     asr_session: StreamingAsrSession
+    endpoint_detector: AudioEndpointDetector
     started_at: float
     last_audio_at: float
     bytes_received: int = 0
@@ -163,6 +166,7 @@ class DeviceSession:
         audio_stream_idle_timeout_s: float | None = _DEFAULT_AUDIO_STREAM_IDLE_TIMEOUT_S,
         asr_text_timeout_s: float | None = _DEFAULT_ASR_TEXT_TIMEOUT_S,
         streaming_asr_factory: StreamingAsrSessionFactory | None = None,
+        endpoint_detector_factory: EndpointDetectorFactory | None = None,
     ) -> None:
         self.device_id = device_id
         self.audio_config = audio_config or DeviceAudioConfig()
@@ -172,6 +176,7 @@ class DeviceSession:
         self._audio_stream_idle_timeout_s = audio_stream_idle_timeout_s
         self._asr_text_timeout_s = asr_text_timeout_s
         self._streaming_asr_factory = streaming_asr_factory or self._create_buffered_streaming_asr_session
+        self._endpoint_detector_factory = endpoint_detector_factory or create_endpoint_detector
         self._active_session_id: str | None = None
         self._agent_session_key: str | None = None
         self._active_audio_stream: _ActiveAudioStream | None = None
@@ -423,6 +428,7 @@ class DeviceSession:
         self._active_audio_stream = _ActiveAudioStream(
             metadata=metadata,
             asr_session=self._streaming_asr_factory(metadata),
+            endpoint_detector=self._endpoint_detector_factory(input_config),
             started_at=now,
             last_audio_at=now,
         )
@@ -452,7 +458,22 @@ class DeviceSession:
             await self._drop_active_audio_stream(stream)
             await self._handle_stream_asr_error(exc, stream.metadata)
             return
-        await self._handle_stream_asr_events(stream, events)
+        final_seen = await self._handle_stream_asr_events(stream, events)
+        if final_seen or self._active_audio_stream is not stream:
+            return
+
+        decision = stream.endpoint_detector.accept_audio(payload)
+        if decision.endpoint:
+            _LOG.info(
+                "audio stream endpoint session=%s turn=%s stream=%s speech_ms=%s silence_ms=%s rms=%s",
+                stream.metadata.session_id,
+                stream.metadata.turn_id,
+                stream.metadata.stream_id,
+                decision.speech_ms,
+                decision.silence_ms,
+                decision.rms,
+            )
+            await self._finish_endpoint_and_continue_stream(stream)
 
     async def _handle_audio_stream_end(self, payload: dict[str, object]) -> None:
         trace_id = _trace_id(payload)
@@ -499,7 +520,47 @@ class DeviceSession:
             await self._drop_active_audio_stream(stream)
             await self._send_stream_turn_done(stream.metadata)
 
-    async def _handle_stream_asr_events(self, stream: _ActiveAudioStream, events: list[StreamingAsrEvent]) -> bool:
+    async def _finish_endpoint_and_continue_stream(self, stream: _ActiveAudioStream) -> None:
+        try:
+            events = await self._wait_stream_asr_events(stream.asr_session.finish(reason="server_vad_endpoint"), stream)
+        except asyncio.TimeoutError:
+            await self._close_disconnect_only("asr_text_timeout")
+            return
+        except PipelineError as exc:
+            if self._is_ignorable_stream_asr_error(exc):
+                _LOG.info("stream transcript ignored: code=%s message=%s", exc.code, exc.message)
+                await self._reset_stream_endpoint_state(stream)
+                await self._send_stream_turn_done(stream.metadata)
+                return
+            await self._drop_active_audio_stream(stream)
+            await self._handle_stream_asr_error(exc, stream.metadata)
+            return
+
+        final_seen = await self._handle_stream_asr_events(stream, events, close_stream_on_final=False)
+        await self._reset_stream_endpoint_state(stream)
+        if not final_seen:
+            await self._send_stream_turn_done(stream.metadata)
+
+    async def _reset_stream_endpoint_state(self, stream: _ActiveAudioStream) -> None:
+        # endpoint 只切分当前 utterance，不能结束 WakeNet 后的持续上行 stream。
+        with suppress(Exception):
+            await stream.asr_session.close()
+        stream.asr_session = self._streaming_asr_factory(stream.metadata)
+        stream.endpoint_detector.reset_for_next_utterance()
+        stream.started_at = time.monotonic()
+        stream.last_audio_at = stream.started_at
+
+    @staticmethod
+    def _is_ignorable_stream_asr_error(exc: PipelineError) -> bool:
+        return exc.code in ("audio_empty_transcript", "audio_noise_transcript")
+
+    async def _handle_stream_asr_events(
+        self,
+        stream: _ActiveAudioStream,
+        events: list[StreamingAsrEvent],
+        *,
+        close_stream_on_final: bool = True,
+    ) -> bool:
         final_seen = False
         for event in events:
             text = event.text.strip()
@@ -513,7 +574,8 @@ class DeviceSession:
 
             final_seen = True
             await self._send_asr_progress("asr_final", stream.metadata, text)
-            await self._drop_active_audio_stream(stream)
+            if close_stream_on_final:
+                await self._drop_active_audio_stream(stream)
             await self._handle_final_transcript(stream.metadata, text)
             break
         return final_seen
@@ -564,7 +626,7 @@ class DeviceSession:
         )
 
     async def _handle_stream_asr_error(self, exc: PipelineError, metadata: StreamingAsrMetadata) -> None:
-        if exc.code in ("audio_empty_transcript", "audio_noise_transcript"):
+        if self._is_ignorable_stream_asr_error(exc):
             _LOG.info("stream transcript ignored: code=%s message=%s", exc.code, exc.message)
             await self._send_stream_turn_done(metadata)
             return
@@ -803,6 +865,8 @@ class DeviceSession:
             return
         self._active_audio_stream = None
         await self._best_effort(active_stream.asr_session.close())
+        with suppress(Exception):
+            active_stream.endpoint_detector.close()
 
     async def _wait_stream_asr_events(
         self,
@@ -930,6 +994,16 @@ class DeviceSession:
                 turn_elapsed_ms=_elapsed_ms(turn_started),
             )
 
+        async def send_reply_text(text: str, *, kind: str, chunk_index: int) -> None:
+            await self._send_reply_text_if_active(
+                text,
+                kind=kind,
+                chunk_index=chunk_index,
+                turn_id=turn_id,
+                trace_id=trace_id,
+                turn_elapsed_ms=_elapsed_ms(turn_started),
+            )
+
         # 阶段 2：普通文本交给 VoicePipeline；发送细节通过窄回调留在 DeviceSession。
         await self._pipeline.run_text_turn(
             device_id=self.device_id,
@@ -941,6 +1015,7 @@ class DeviceSession:
             kind="reply",
             agent_hint=route.agent_hint,
             send_chunk=send_chunk,
+            send_reply_text=send_reply_text,
         )
         await self._send_turn_done_if_active(turn_id, trace_id, turn_started)
 
@@ -969,12 +1044,22 @@ class DeviceSession:
             async def send_chunk(chunk: PipelineAudioChunk) -> None:
                 await self._send_chunk_if_active(chunk, turn_id=None, trace_id=trace_id)
 
+            async def send_reply_text(text: str, *, kind: str, chunk_index: int) -> None:
+                await self._send_reply_text_if_active(
+                    text,
+                    kind=kind,
+                    chunk_index=chunk_index,
+                    turn_id=None,
+                    trace_id=trace_id,
+                )
+
             await self._pipeline.run_wake_turn(
                 device_id=self.device_id,
                 session_id=self._active_session_id,
                 agent_session_key=self._agent_session_key,
                 trace_id=trace_id,
                 send_chunk=send_chunk,
+                send_reply_text=send_reply_text,
             )
             if not self._closed and self.is_active:
                 _LOG.info(
@@ -1008,7 +1093,7 @@ class DeviceSession:
             return False
         if turn_id is not None and self._current_turn_id != turn_id:
             return False
-        await self._send_audio_chunk(
+        await self._send_pcm_chunk(
             chunk,
             turn_id=turn_id,
             trace_id=trace_id,
@@ -1071,6 +1156,56 @@ class DeviceSession:
             chunk.chunk_index,
             len(chunk.pcm_bytes),
         )
+
+    async def _send_reply_text_if_active(
+        self,
+        text: str,
+        *,
+        kind: str,
+        chunk_index: int,
+        turn_id: str | None,
+        trace_id: str | None,
+        turn_elapsed_ms: int | None = None,
+    ) -> bool:
+        if self._closed or not self.is_active:
+            return False
+        if turn_id is not None and self._current_turn_id != turn_id:
+            return False
+        _LOG.info(
+            "send reply_text session=%s turn=%s chunk_index=%s elapsed_ms=%s text=%s",
+            self._active_session_id,
+            turn_id,
+            chunk_index,
+            turn_elapsed_ms,
+            text,
+        )
+        await self._send_event(
+            "reply_text",
+            turn_id=turn_id,
+            trace_id=trace_id,
+            data={"text": text, "kind": kind, "chunk_index": chunk_index},
+        )
+        return True
+
+    async def _send_pcm_chunk(
+        self,
+        chunk: PipelineAudioChunk,
+        *,
+        turn_id: str | None,
+        trace_id: str | None,
+        turn_elapsed_ms: int | None = None,
+    ) -> None:
+        _LOG.info(
+            "send reply_pcm session=%s turn=%s chunk_index=%s elapsed_ms=%s bytes_len=%s duration_ms=%s",
+            self._active_session_id,
+            turn_id,
+            chunk.chunk_index,
+            turn_elapsed_ms,
+            len(chunk.pcm_bytes),
+            chunk.duration_ms,
+        )
+        async with self._send_lock:
+            await self._transport.send_binary(chunk.pcm_bytes)
 
     async def _send_event(
         self,

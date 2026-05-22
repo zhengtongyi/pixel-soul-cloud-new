@@ -91,9 +91,9 @@ binary payload 的长度应与 `actual_bytes` 一致；音频格式必须匹配 
 
 `purpose=control_probe` 用于播放/思考中的打断确认：Cloud 只执行 ASR + pre-agent route，不进入 Agent/TTS。命中停止短句时下发 `turn_cancelled`；未命中时下发 `control_probe_done`，保持当前回复继续。
 
-### `audio_stream_start` + binary... + `audio_stream_end`
+### `audio_stream_start` + binary... + server-side endpoint
 
-第一阶段流式 ASR 主路径。`connect` 仍负责协商输入音频格式；`audio_stream_start` 后连续 binary frame 都按 `connect.input_audio_config` 解释，当前固件对齐格式为 `pcm_s16le / 16000 / mono / 16-bit`。
+流式 ASR 主路径。`connect` 负责协商输入音频格式；`audio_stream_start` 后连续 binary frame 都按 `connect.input_audio_config` 解释，当前固件对齐格式为 `pcm_s16le / 16000 / mono / 16-bit`。
 
 ```json
 {
@@ -105,7 +105,9 @@ binary payload 的长度应与 `actual_bytes` 一致；音频格式必须匹配 
 }
 ```
 
-结束当前 stream：
+Cloud 在 active stream 内执行 server-side endpointing：检测到“有足够语音 + 尾部静音”后，主动 flush 当前 ASR session，发送 `asr_final`，并继续保留同一个 upstream stream 接收后续音频。这样设备 WakeNet 后可以持续上行 PCM，不需要依赖本地 VAD 的 `SPEECH_END/TIMEOUT` 来切分业务 turn。
+
+`audio_stream_end` 仍保留为显式结束当前 stream 的回滚/收口消息，通常只在设备主动结束 session、watchdog timeout 或禁用 AI 时发送：
 
 ```json
 {
@@ -116,7 +118,9 @@ binary payload 的长度应与 `actual_bytes` 一致；音频格式必须匹配 
 }
 ```
 
-没有 active stream 时收到 binary frame，Cloud 返回协议错误；已有 active stream 时，binary frame 进入当前流式 ASR session。旧版 one-shot `audio + binary` 和 `purpose=control_probe` 保留作为回滚路径。
+连续 stream 下，`turn_id` 由设备在 `audio_stream_start` 时生成并在该 stream 生命周期内保持稳定。Cloud 的每次 server-side endpoint 都会复用该 `turn_id` 下发 `asr_final`、`reply_text` 和 `turn_done`；设备按这些事件序列进入下一轮监听，不要求 Cloud 为每个 utterance 派生新 `turn_id`。
+
+没有 active stream 时收到 binary frame，Cloud 返回协议错误；已有 active stream 时，binary frame 进入当前流式 ASR session 和端点检测器。旧版 one-shot `audio + binary` 和 `purpose=control_probe` 保留作为回滚路径。
 
 ### `cancel`
 
@@ -217,32 +221,37 @@ binary payload 的长度应与 `actual_bytes` 一致；音频格式必须匹配 
 }
 ```
 
-`asr_final` 使用同一结构。LISTENING 状态收到 final transcript 后进入现有 `Pre-Agent Router -> Agent -> TTS -> audio_chunk/turn_done`；THINKING/SPEAKING 忙时只识别短 stop intent，命中后取消当前 turn 并下发 `turn_cancelled(reason=stop_text)`，非 stop 长句只记录并忽略，不排队。
+`asr_final` 使用同一结构。LISTENING 状态收到 final transcript 后进入 `Pre-Agent Router -> Agent -> TTS streaming -> reply_text + binary PCM -> turn_done`；THINKING/SPEAKING 忙时只识别短 stop intent，命中后取消当前 turn 并下发 `turn_cancelled(reason=stop_text)`，非 stop 长句只记录并忽略，不排队。
 
-### `audio_chunk` + binary PCM
+### `reply_text`
 
-Cloud 下发一段可播放音频。`audio_chunk` JSON 后紧跟 binary PCM。
+Agent 产出可展示句子并进入 TTS 时，Cloud 下发独立文本事件。该事件只驱动文本展示，不代表音频边界，也不要求设备立即启动播放。
 
 ```json
 {
-  "type": "audio_chunk",
+  "type": "event",
+  "event": "reply_text",
   "device_id": "device_aabbccddeeff",
   "session_id": "sess_001",
   "turn_id": "turn_001",
   "trace_id": "optional-trace-id",
-  "kind": "reply",
-  "text": "你好，我在。",
-  "chunk_index": 0,
-  "audio_format": "pcm_s16le",
-  "sample_rate": 16000,
-  "channels": 1,
-  "bits_per_sample": 16,
-  "duration_ms": 800,
-  "bytes_len": 25600
+  "data": {
+    "kind": "reply",
+    "text": "你好，我在。",
+    "chunk_index": 0
+  }
 }
 ```
 
-设备应按 `bytes_len` 和音频元数据读取紧随其后的 binary PCM。
+### binary PCM 下行音频流
+
+Cloud session active 后，TTS 音频直接通过独立 binary frame 连续下发。设备按 `connect_ack.output_audio_config` 解释每帧 PCM；当前默认输出为 `pcm_s16le / 16000Hz / mono / 16-bit`。
+
+下行 binary frame 不携带 JSON metadata，不与 `reply_text` 一一配对。设备收到首帧 binary PCM 时打开播放输出，后续 frame 直接写入；收到 `turn_done`、`turn_cancelled`、`disconnect` 或本地 `end` 时停止当前播放输出。
+
+### `audio_chunk` + binary PCM（回滚路径）
+
+旧版 one-shot TTS 回滚路径仍保留：`audio_chunk` JSON 后紧跟 binary PCM。新流式主路径不依赖该消息；新设备应优先支持独立 binary PCM。
 
 ### `error`
 
@@ -303,15 +312,20 @@ Cloud 主动流式超时时只发送一帧 `disconnect` 后关闭连接，不再
 connected
   -> connect accepted
   -> hello creates active session
-  -> audio creates one voice turn
-  -> audio_chunk / event turn_done
-  -> next audio turn or cancel/end
+  -> audio_stream_start creates upstream audio stream
+  -> server-side endpoint creates one voice turn
+  -> asr_final creates one voice turn
+  -> reply_text + binary PCM stream + event turn_done
+  -> next server-side endpoint in the same stream, or cancel/end
 ```
 
 - `connect` 只确认连接身份和音频能力，不等同于 AI session 开始。
 - `hello` 创建 active session，并可能触发冷启动问候。
 - `audio` 只在 active session 内有效。
-- `audio_stream_start` 创建当前上行音频流，`audio_stream_end` 结束并触发 final transcript 处理。
+- `audio_stream_start` 创建当前上行音频流；Cloud 通过 server-side endpointing 主动切分 ASR turn。
+- `audio_stream_end` 是显式结束 stream 的回滚/收口消息，不是连续流主路径每轮必发消息。
+- 下行音频按 `connect_ack.output_audio_config` 连续发送 binary PCM；`reply_text` 只承载文本展示语义。
+- `audio_chunk` 仅作为旧 one-shot TTS 回滚路径保留。
 - `cancel` 取消当前 voice job，session 保持可用。
 - `end` 结束 active session。
 - 同一 `device_id` 新连接创建成功后，旧连接会被替换。

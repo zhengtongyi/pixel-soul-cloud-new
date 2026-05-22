@@ -146,8 +146,13 @@ class WebSocketServerE2ETests(unittest.IsolatedAsyncioTestCase):
 
                 await client.send(json.dumps({"type": "audio"}))
                 await client.send(b"\x01\x02\x03")
-                self.assertEqual(json.loads(await client.recv())["type"], "audio_chunk")
+                reply_text = json.loads(await client.recv())
+                self.assertEqual(reply_text["type"], "event")
+                self.assertEqual(reply_text["event"], "reply_text")
                 self.assertEqual(await client.recv(), b"\x01\x02\x03")
+                turn_done = json.loads(await client.recv())
+                self.assertEqual(turn_done["type"], "event")
+                self.assertEqual(turn_done["event"], "turn_done")
 
                 await client.send(json.dumps({"type": "end"}))
                 self.assertEqual(json.loads(await client.recv())["type"], "session_ended")
@@ -191,7 +196,7 @@ class WebSocketServerE2ETests(unittest.IsolatedAsyncioTestCase):
                     "- connect text JSON",
                     "- hello text JSON",
                     "- audio metadata text JSON + binary audio frame",
-                    "- audio_chunk text JSON + binary downlink frame",
+                    "- reply_text event + binary PCM + turn_done event",
                     "- end text JSON",
                     "",
                     "## 产物",
@@ -297,8 +302,9 @@ class FakeGateway:
         self.events.append("audio")
         payload = await ws.recv_binary()
         self.events.append("binary")
-        await ws.send_json({"type": "audio_chunk", "kind": "reply", "text": "ok"})
+        await ws.send_json({"type": "event", "event": "reply_text", "data": {"kind": "reply", "text": "ok", "chunk_index": 1}})
         await ws.send_binary(payload)
+        await ws.send_json({"type": "event", "event": "turn_done"})
 
         await ws.recv_json()
         self.events.append("end")
@@ -348,6 +354,7 @@ async def _run_websocket_round_trip(frames: list[dict[str, object]]) -> dict[str
             frames.append({"direction": "downlink", "payload": json.loads(await client.recv())})
             audio = await client.recv()
             frames.append({"direction": "downlink", "frame": "audio_binary", "bytes_len": len(audio)})
+            frames.append({"direction": "downlink", "payload": json.loads(await client.recv())})
 
             await client.send(json.dumps({"type": "end"}))
             frames.append({"direction": "uplink", "frame": "end_json"})

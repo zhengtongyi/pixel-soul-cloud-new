@@ -17,8 +17,8 @@ Pixel Soul Cloud 是 Pixel Soul Manga 设备的云端 AI 语音 gateway。它接
 
 ### 设备端开发者
 
-- 按 WebSocket 协议实现 `connect -> hello -> audio -> cancel/end`。
-- 处理 `connect_ack`、`hello_ack`、`event`、`audio_chunk`、binary PCM、`error` 和 `disconnect`。
+- 按 WebSocket 协议实现 `connect -> hello -> audio_stream_start -> binary PCM -> cancel/end`。
+- 处理 `connect_ack`、`hello_ack`、`event(reply_text/asr/turn)`、独立 binary PCM、旧版 `audio_chunk` 回滚、`error` 和 `disconnect`。
 - 保证音频格式、session_id、turn_id 与协议一致。
 
 ### 部署和维护人员
@@ -58,9 +58,9 @@ Pixel Soul Cloud 是 Pixel Soul Manga 设备的云端 AI 语音 gateway。它接
 - ASR 将 `pcm_s16le` 或 `wav` 输入转换为 transcript。
 - Pre-Agent Router 可识别停止、结束、设备动作等轻量控制词。
 - Agent 支持 OpenAI-compatible streaming 或 mock provider。
-- TTS 将回复文本转换为 provider 原始音频。
-- AudioNormalizer 将 TTS 输出归一化为设备协商的 PCM 格式。
-- Cloud 下发 `audio_chunk` JSON 后紧跟 binary PCM。
+- TTS 将回复文本转换为 provider 原始音频，GPT-SoVITS 主路径支持 streaming raw PCM。
+- Cloud 将 TTS 输出增量归一化或重采样为设备协商的 PCM 格式。
+- Cloud 先下发句子级 `reply_text` event，再连续下发独立 binary PCM；旧 `audio_chunk` JSON + binary 仅作为回滚路径保留。
 
 ### 3.4 错误处理
 

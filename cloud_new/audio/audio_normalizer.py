@@ -52,17 +52,10 @@ def normalize_tts_audio(
     else:
         raise TtsInputError(TTS_INVALID_CONFIG, f"unsupported source audio format: {source_format}")
 
-    if gain_db != 0:
+    if gain_db != 0 or source.sample_rate != target_sample_rate or source.channels != target_channels:
         pcm = _convert_pcm_with_ffmpeg(source, target_sample_rate, target_channels, gain_db)
     else:
         pcm = source.pcm_s16le
-        if source.channels == 2:
-            pcm = audioop.tomono(pcm, 2, 0.5, 0.5)
-        elif source.channels != 1:
-            raise TtsInputError(TTS_INVALID_CONFIG, f"unsupported source channel count: {source.channels}")
-
-        if source.sample_rate != target_sample_rate:
-            pcm, _ = audioop.ratecv(pcm, 2, 1, source.sample_rate, target_sample_rate, None)
 
     duration_ms = int(len(pcm) / 2 * 1000 / target_sample_rate) if target_sample_rate else None
     return NormalizedAudio(
@@ -97,12 +90,16 @@ def _convert_pcm_with_ffmpeg(
 ) -> bytes:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        raise TtsProviderError(TTS_PROVIDER_ERROR, "ffmpeg is required when gain_db is not 0")
+        raise TtsProviderError(TTS_PROVIDER_ERROR, "ffmpeg with libsoxr is required for PCM conversion")
 
-    # 用 ffmpeg 的 volume 过滤器在下发前完成增益；正增益后加 limiter，避免 PCM 削顶。
-    audio_filter = f"volume={gain_db}dB"
+    # 阶段 1：重采样统一走 libsoxr；增益只在需要时追加，避免回退到低质量 ratecv。
+    filters = [f"aresample={target_sample_rate}:resampler=soxr"]
     if gain_db > 0:
-        audio_filter += ",alimiter=limit=0.98"
+        filters.insert(0, f"volume={gain_db}dB")
+        filters.append("alimiter=limit=0.98")
+    elif gain_db < 0:
+        filters.insert(0, f"volume={gain_db}dB")
+    audio_filter = ",".join(filters)
 
     completed = subprocess.run(
         [
@@ -137,7 +134,7 @@ def _convert_pcm_with_ffmpeg(
     )
     if completed.returncode != 0:
         stderr = completed.stderr.decode("utf-8", errors="replace").strip()
-        raise TtsProviderError(TTS_PROVIDER_ERROR, f"ffmpeg pcm conversion failed: {stderr}")
+        raise TtsProviderError(TTS_PROVIDER_ERROR, f"ffmpeg libsoxr pcm conversion failed: {stderr}")
     if len(completed.stdout) == 0:
         raise TtsProviderError(TTS_OUTPUT_EMPTY, "ffmpeg produced empty PCM audio")
     return completed.stdout

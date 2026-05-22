@@ -55,6 +55,31 @@ class VoicePipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunks[0].bits_per_sample, 16)
         self.assertGreater(len(chunks[0].pcm_bytes), 0)
 
+    async def test_run_text_turn_emits_reply_text_before_pcm(self) -> None:
+        agent = FakeAgentClient(stream_events=[AgentStreamEvent(event_type="delta", delta="这是回复内容完成。"), done_event()])
+        pipeline = VoicePipeline(asr_client=FakeAsrClient(), agent_client=agent, tts_client=FakeTtsClient())
+        order: list[str] = []
+
+        async def send_reply_text(text: str, *, kind: str, chunk_index: int) -> None:
+            order.append(f"text:{kind}:{chunk_index}:{text}")
+
+        async def send_chunk(chunk: PipelineAudioChunk) -> None:
+            order.append(f"audio:{chunk.kind}:{chunk.chunk_index}:{chunk.text}")
+
+        await pipeline.run_text_turn(
+            **stream_kwargs(user_text="hello", kind="reply"),
+            send_reply_text=send_reply_text,
+            send_chunk=send_chunk,
+        )
+
+        self.assertEqual(
+            order,
+            [
+                "text:reply:1:这是回复内容完成。",
+                "audio:reply:1:这是回复内容完成。",
+            ],
+        )
+
     async def test_agent_request_adds_short_sentence_hint(self) -> None:
         agent = FakeAgentClient(stream_events=[AgentStreamEvent(event_type="delta", delta="好的。"), done_event()])
         pipeline = VoicePipeline(asr_client=FakeAsrClient(), agent_client=agent, tts_client=FakeTtsClient())
@@ -259,6 +284,20 @@ class VoicePipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([request.text for request in tts.requests], ["好的，查雨。"])
         self.assertEqual([chunk.text for chunk in chunks], ["好的，查雨。"])
 
+    async def test_extra_daily_chat_chars_are_preserved_before_tts(self) -> None:
+        tts = FakeTtsClient()
+        pipeline = VoicePipeline(
+            asr_client=FakeAsrClient(),
+            agent_client=FakeAgentClient(stream_events=[AgentStreamEvent(event_type="delta", delta="深圳有点霾，音量小点嘛。"), done_event()]),
+            tts_client=tts,
+            config=VoicePipelineConfig(min_sentence_chars=2),
+        )
+
+        chunks = await run_text_turn(pipeline, **stream_kwargs(user_text="hello", kind="reply"))
+
+        self.assertEqual([request.text for request in tts.requests], ["深圳有点霾，音量小点嘛。"])
+        self.assertEqual([chunk.text for chunk in chunks], ["深圳有点霾，音量小点嘛。"])
+
     async def test_ascii_display_chars_are_preserved_before_tts(self) -> None:
         tts = FakeTtsClient()
         pipeline = VoicePipeline(
@@ -272,6 +311,20 @@ class VoicePipelineTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([request.text for request in tts.requests], ["CPU 80%，OK。"])
         self.assertEqual([chunk.text for chunk in chunks], ["CPU 80%，OK。"])
+
+    async def test_punctuation_only_tail_is_not_sent_to_tts(self) -> None:
+        tts = FakeTtsClient()
+        pipeline = VoicePipeline(
+            asr_client=FakeAsrClient(),
+            agent_client=FakeAgentClient(stream_events=[AgentStreamEvent(event_type="delta", delta="好的。)"), done_event()]),
+            tts_client=tts,
+            config=VoicePipelineConfig(min_sentence_chars=2),
+        )
+
+        chunks = await run_text_turn(pipeline, **stream_kwargs(user_text="hello", kind="reply"))
+
+        self.assertEqual([request.text for request in tts.requests], ["好的。"])
+        self.assertEqual([chunk.text for chunk in chunks], ["好的。"])
 
     async def test_default_max_sentence_chars_does_not_split_without_punctuation(self) -> None:
         tts = FakeTtsClient()
@@ -476,6 +529,10 @@ class FakeTtsClient:
             timing=TtsTiming(started_at_ms=1, ended_at_ms=2, latency_ms=1),
             provider_info=TtsProviderInfo(provider="fake"),
         )
+
+    async def stream_synthesize(self, request: TtsRequest) -> AsyncIterator[TtsAudioRef]:
+        result = await self.synthesize(request)
+        yield result.audio
 
 
 async def run_text_turn(pipeline: VoicePipeline, **kwargs: object) -> list[PipelineAudioChunk]:

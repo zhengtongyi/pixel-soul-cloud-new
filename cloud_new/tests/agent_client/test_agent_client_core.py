@@ -131,7 +131,7 @@ class AgentClientTests(unittest.TestCase):
         result = asyncio.run(client.run(request_obj))
         events = asyncio.run(_collect_stream(client.stream(request_obj)))
 
-        self.assertEqual(result.reply_text, "mock-agent: 你好，小智 (回答短一点)")
+        self.assertEqual(result.reply_text, "mock-agent: 你好，小智")
         self.assertEqual(events[-1].event_type, "done")
         self.assertEqual(events[-1].full_text, result.reply_text)
         self.assertGreater(len([event for event in events if event.event_type == "delta"]), 0)

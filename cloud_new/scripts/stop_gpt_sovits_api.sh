@@ -23,7 +23,9 @@ is_gpt_sovits_api_process() {
   local pid="$1"
   local cmdline
   cmdline="$(cmdline_of "$pid")"
-  [[ "$cmdline" == *"api.py"* && "$cmdline" == *"$GPT_SOVITS_PORT"* && "$cmdline" == *"$GPT_SOVITS_ROOT"* ]]
+  {
+    [[ "$cmdline" == *"api_v2.py"* ]] || [[ "$cmdline" == *"api.py"* ]]
+  } && [[ "$cmdline" == *"$GPT_SOVITS_PORT"* && "$cmdline" == *"$GPT_SOVITS_ROOT"* ]]
 }
 
 find_gpt_sovits_api_pids() {

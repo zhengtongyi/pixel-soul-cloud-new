@@ -9,6 +9,7 @@ import mimetypes
 import shutil
 import uuid
 import wave
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -103,6 +104,11 @@ class VoxCpm2TtsClient:
         except asyncio.CancelledError:
             future.cancel()
             raise
+
+    async def stream_synthesize(self, request: TtsRequest) -> AsyncIterator[TtsAudioRef]:
+        # VoxCPM2 当前没有 provider 级 streaming；保留同一窄接口，作为 one-shot 回滚路径。
+        result = await self.synthesize(request)
+        yield result.audio
 
     async def close(self, *, drain: bool = True, timeout_s: float = 10.0) -> None:
         self._closing = True

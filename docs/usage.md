@@ -118,12 +118,13 @@ Docker Compose 只启动 gateway。默认 Docker 配置通过 `host.docker.inter
 2. 发送 connect JSON
 3. 接收 connect_ack
 4. 发送 hello JSON
-5. 接收 hello_ack 和可能的问候 audio_chunk
-6. 发送 audio JSON
-7. 紧跟发送 binary audio frame
-8. 接收一个或多个 audio_chunk JSON + binary PCM
-9. 接收 turn_done event
-10. 继续下一轮 audio，或发送 cancel/end
+5. 接收 hello_ack 和可能的问候 reply_text / binary PCM
+6. 发送 audio_stream_start JSON
+7. 持续发送 binary PCM
+8. 接收 asr_partial / asr_final / reply_text event
+9. 接收连续 binary PCM 并播放
+10. 接收 turn_done event
+11. 继续下一轮 stream，或发送 cancel/end
 ```
 
 完整字段见 [WebSocket 协议](protocol.md)。
@@ -133,8 +134,9 @@ Docker Compose 只启动 gateway。默认 Docker 配置通过 `host.docker.inter
 - `device_id` 必须形如 `device_aabbccddeeff`。
 - `connect` 是连接身份确认，不等于 AI session 开始。
 - `hello` 创建 active session。
-- `audio` JSON 后必须紧跟 binary 音频。
-- `audio_chunk` JSON 后会紧跟 binary PCM。
+- `audio_stream_start` 后的 binary 音频按 `connect.input_audio_config` 解释。
+- 下行 `reply_text` 只更新文本展示；下行音频是独立连续 binary PCM。
+- 旧 `audio` + binary 和 `audio_chunk` + binary 仍保留为回滚路径。
 - `cancel` 只取消当前 voice job，不结束 active session。
 - `end` 结束 active session。
 
@@ -148,7 +150,7 @@ Docker Compose 只启动 gateway。默认 Docker 配置通过 `host.docker.inter
 | 声道 | `1` |
 | 位深 | `16` |
 
-设备应按 `connect_ack.output_audio_config` 和 `audio_chunk` 元数据播放下行 PCM。
+设备应按 `connect_ack.output_audio_config` 播放下行独立 binary PCM；主路径不再依赖 `audio_chunk` 元数据决定播放格式。
 
 ## 下一步
 

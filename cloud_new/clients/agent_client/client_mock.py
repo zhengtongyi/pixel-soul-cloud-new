@@ -99,8 +99,6 @@ class MockAgentClient:
 
     def _reply_text(self, request: AgentRequest) -> str:
         text = request.user_text.strip()
-        if request.agent_hint and request.agent_hint.strip():
-            return f"mock-agent: {text} ({request.agent_hint.strip()})"
         return f"mock-agent: {text}"
 
 

@@ -4,7 +4,9 @@ import asyncio
 import contextlib
 import json
 import logging
+import threading
 import uuid
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,12 +21,13 @@ from .errors import (
     TtsProviderError,
 )
 from .time_utils import now_ms
-from .types import TtsAudioRef, TtsProviderInfo, TtsRequest, TtsResult, TtsTiming
+from .types import TtsAudioRef, TtsOutputConfig, TtsProviderInfo, TtsRequest, TtsResult, TtsTiming
 from .validation import validate_audio_ref, validate_tts_request
 
 
 _LOG = logging.getLogger(__name__)
 _WARMUP_TEXT = "你好"
+_STREAM_READ_SIZE = 65536
 
 
 @dataclass(frozen=True)
@@ -113,6 +116,29 @@ class GptSovitsApiTtsClient:
         except asyncio.CancelledError:
             future.cancel()
             raise
+
+    async def stream_synthesize(self, request_obj: TtsRequest) -> AsyncIterator[TtsAudioRef]:
+        if self._closing:
+            raise TtsProviderError(
+                TTS_CLIENT_CLOSED,
+                "gpt_sovits_api TTS client is closing",
+                provider=self.provider,
+            )
+
+        validate_tts_request(request_obj, provider=self.provider, max_text_chars=self.config.max_text_chars)
+        if request_obj.output.mode != "bytes":
+            raise TtsInputError(TTS_INVALID_CONFIG, "stream_synthesize only supports bytes output", provider=self.provider)
+
+        _voice_id, preset = self._select_voice_preset(request_obj)
+        payload = self._build_streaming_payload(request_obj, preset)
+
+        # 一个句子只占用一个 provider 请求；上层可边收 raw PCM 边做连续重采样。
+        async with self._request_lock:
+            try:
+                async for chunk in self._stream_audio_refs(payload):
+                    yield chunk
+            finally:
+                self._last_provider_job_at_ms = now_ms()
 
     async def close(self, *, drain: bool = True, timeout_s: float = 10.0) -> None:
         self._closing = True
@@ -254,24 +280,34 @@ class GptSovitsApiTtsClient:
         async with self._request_lock:
             if self._queue is not None and not self._queue.empty():
                 return
-            loop = asyncio.get_running_loop()
-            job = _TtsJob(
-                request=TtsRequest(text=_WARMUP_TEXT, trace_id="gpt_sovits_warmup"),
-                future=loop.create_future(),
-                enqueued_at_ms=now_ms(),
-            )
             started_at_ms = now_ms()
             try:
-                result = await asyncio.to_thread(self._run_provider_job_sync, job)
+                bytes_len = await asyncio.to_thread(self._run_stream_warmup_sync)
             except Exception as exc:
                 _LOG.warning("gpt_sovits_api warmup failed: %s", exc)
                 return
             _LOG.info(
-                "gpt_sovits_api warmup done elapsed_ms=%s provider_latency_ms=%s bytes_len=%s",
+                "gpt_sovits_api streaming warmup done elapsed_ms=%s bytes_len=%s",
                 now_ms() - started_at_ms,
-                result.timing.provider_latency_ms,
-                len(result.audio.bytes_data or b""),
+                bytes_len,
             )
+
+    def _run_stream_warmup_sync(self) -> int:
+        try:
+            request_obj = TtsRequest(
+                text=_WARMUP_TEXT,
+                output=TtsOutputConfig(mode="bytes", preferred_format="raw"),
+                trace_id="gpt_sovits_warmup",
+            )
+            _voice_id, preset = self._select_voice_preset(request_obj)
+            payload = self._build_streaming_payload(request_obj, preset)
+            total = 0
+            stop_requested = threading.Event()
+            for data in self._iter_tts_stream_sync(payload, stop_requested):
+                total += len(data)
+            return total
+        finally:
+            self._last_provider_job_at_ms = now_ms()
 
     def _run_provider_job_sync(self, job: _TtsJob) -> TtsResult:
         try:
@@ -281,11 +317,7 @@ class GptSovitsApiTtsClient:
 
     def _synthesize_sync(self, job: _TtsJob) -> TtsResult:
         request_obj = job.request
-        voice_id = request_obj.voice.voice_id or self.config.default_voice_id
-        assert voice_id is not None
-        preset = self.config.voices.get(voice_id)
-        if preset is None:
-            raise TtsInputError(TTS_INVALID_CONFIG, f"GPT-SoVITS voice preset not found: {voice_id}", provider=self.provider)
+        voice_id, preset = self._select_voice_preset(request_obj)
 
         payload = self._build_payload(request_obj, preset)
         provider_started_at_ms = now_ms()
@@ -337,6 +369,105 @@ class GptSovitsApiTtsClient:
             "if_sr": self.config.if_sr,
         }
 
+    def _build_streaming_payload(self, request_obj: TtsRequest, preset: GptSovitsVoicePreset) -> dict[str, Any]:
+        return {
+            "text": request_obj.text.strip(),
+            "text_lang": request_obj.voice.language or self.config.default_text_language,
+            "ref_audio_path": preset.refer_wav_path,
+            "prompt_text": request_obj.voice.prompt_text or preset.prompt_text,
+            "prompt_lang": preset.prompt_language,
+            "text_split_method": "cut5",
+            "batch_size": 1,
+            "media_type": "raw",
+            "streaming_mode": 3,
+            "parallel_infer": False,
+            "min_chunk_length": 16,
+            "overlap_length": 2,
+        }
+
+    async def _stream_audio_refs(self, payload: dict[str, Any]) -> AsyncIterator[TtsAudioRef]:
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[bytes | Exception | None] = asyncio.Queue()
+        stop_requested = threading.Event()
+
+        def publish(item: bytes | Exception | None) -> None:
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, item)
+            except RuntimeError:
+                return
+
+        def worker() -> None:
+            try:
+                for data in self._iter_tts_stream_sync(payload, stop_requested):
+                    publish(data)
+            except Exception as exc:
+                publish(exc)
+            finally:
+                publish(None)
+
+        thread = threading.Thread(target=worker, name="gpt-sovits-tts-stream", daemon=True)
+        thread.start()
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    return
+                if isinstance(item, Exception):
+                    raise item
+                if not item:
+                    continue
+                yield TtsAudioRef(
+                    bytes_data=item,
+                    format="pcm_s16le",
+                    mime_type="application/octet-stream",
+                    sample_rate=32000,
+                    channels=1,
+                    bit_depth=16,
+                )
+        finally:
+            stop_requested.set()
+            if thread.is_alive():
+                await asyncio.to_thread(thread.join, 1.0)
+
+    def _iter_tts_stream_sync(self, payload: dict[str, Any], stop_requested: threading.Event) -> Iterator[bytes]:
+        req = request.Request(
+            self._tts_stream_url(),
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "application/octet-stream, audio/*, application/json"},
+            method="POST",
+        )
+        chunks = 0
+        try:
+            with request.urlopen(req, timeout=self.config.timeout_s) as resp:
+                content_type = resp.headers.get("Content-Type")
+                if _is_json_response(content_type, b""):
+                    data = resp.read()
+                    raise TtsProviderError(
+                        TTS_PROVIDER_ERROR,
+                        f"GPT-SoVITS API returned JSON instead of audio: {_error_message(data.decode('utf-8', errors='replace'))}",
+                        provider=self.provider,
+                    )
+
+                while not stop_requested.is_set():
+                    read = resp.read1 if hasattr(resp, "read1") else resp.read
+                    data = read(_STREAM_READ_SIZE)
+                    if not data:
+                        break
+                    chunks += 1
+                    yield data
+        except error.HTTPError as exc:
+            message = exc.read().decode("utf-8", errors="replace")
+            raise TtsProviderError(
+                TTS_PROVIDER_ERROR,
+                f"GPT-SoVITS API streaming request failed: {exc.code} {_error_message(message)}",
+                provider=self.provider,
+            ) from exc
+        except OSError as exc:
+            raise TtsProviderError(TTS_PROVIDER_ERROR, f"GPT-SoVITS API streaming request failed: {exc}", provider=self.provider) from exc
+
+        if chunks == 0 and not stop_requested.is_set():
+            raise TtsProviderError(TTS_PROVIDER_ERROR, "GPT-SoVITS API returned empty audio stream", provider=self.provider)
+
     def _post_tts(self, payload: dict[str, Any]) -> tuple[bytes, str | None]:
         req = request.Request(
             self._tts_url(),
@@ -382,6 +513,20 @@ class GptSovitsApiTtsClient:
 
     def _tts_url(self) -> str:
         return self.config.base_url.rstrip("/") + "/"
+
+    def _tts_stream_url(self) -> str:
+        base_url = self.config.base_url.rstrip("/")
+        if base_url.endswith("/tts"):
+            return base_url
+        return base_url + "/tts"
+
+    def _select_voice_preset(self, request_obj: TtsRequest) -> tuple[str, GptSovitsVoicePreset]:
+        voice_id = request_obj.voice.voice_id or self.config.default_voice_id
+        assert voice_id is not None
+        preset = self.config.voices.get(voice_id)
+        if preset is None:
+            raise TtsInputError(TTS_INVALID_CONFIG, f"GPT-SoVITS voice preset not found: {voice_id}", provider=self.provider)
+        return voice_id, preset
 
     def _fail_pending_jobs(self) -> None:
         assert self._queue is not None

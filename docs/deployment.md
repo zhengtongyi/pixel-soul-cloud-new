@@ -42,7 +42,7 @@ gateway 负责设备协议和 AI 编排；provider server 仍是独立进程。�
 
 `start_local_stack.sh` 会按 ASR -> TTS -> gateway 顺序启动服务。ASR / TTS wrapper 在启动期加载模型，`/health` 返回 `ok=true` 表示模型已加载。`smoke_local_stack.sh` 会验证 ASR、TTS 和 gateway WebSocket 主路径。
 
-TTS 默认指向已经启动的 GPT-SoVITS API，地址由 `PIXEL_SOUL_TTS_PORT` 控制，默认 `9880`。可使用 `cloud_new/scripts/start_gpt_sovits_api.sh` 启动当前开发环境中的 GPT-SoVITS `api.py`。
+TTS 默认指向已经启动的 GPT-SoVITS API，地址由 `PIXEL_SOUL_TTS_PORT` 控制，默认 `9880`。可使用 `cloud_new/scripts/start_gpt_sovits_api.sh` 启动当前开发环境中的 GPT-SoVITS `api_v2.py`。
 
 本地 stack 默认端口：
 
@@ -118,9 +118,10 @@ Compose 服务：
 - 检查是否收到 `hello_ack`。
 - 检查 TTS provider 是否可用。
 
-### `audio` 后没有 `audio_chunk`
+### 上行音频后没有回复文本或下行 PCM
 
-- `audio` JSON 后必须紧跟 binary frame。
+- 流式主路径下，确认已发送 `audio_stream_start`，且后续 binary frame 符合 `connect.input_audio_config`。
+- 如果走旧 one-shot 回滚路径，`audio` JSON 后必须紧跟 binary frame。
 - `audio_format`、`sample_rate`、`channels`、`bits_per_sample` 必须匹配 `connect.input_audio_config`。
 - 检查 ASR / Agent / TTS provider 是否可访问。
 - 检查是否收到 `error` 或 `voice_pipeline_busy`。

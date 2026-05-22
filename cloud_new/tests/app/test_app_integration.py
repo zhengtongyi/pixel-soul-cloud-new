@@ -18,7 +18,7 @@ TURN_ID = "turn_app_1"
 
 
 class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_cold_start_warmup_sends_wake_greeting_chunk(self) -> None:
+    async def test_cold_start_warmup_sends_wake_greeting_reply_text_and_pcm(self) -> None:
         asr = FakeAsrClient(transcript="unused")
         agent = FakeAgentClient(deltas=["你好设备。"])
         tts = FakeTtsClient()
@@ -29,14 +29,17 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await wait_until(lambda: json_types(ws) == ["connect_ack"])
 
         ws.push_json(hello_payload(cold_start_warmup=True, trace_id="wake"))
-        await wait_until(lambda: "audio_chunk" in json_types(ws))
+        await wait_until(lambda: any(payload.get("event") == "reply_text" for payload in ws.sent_json))
 
-        chunks = [payload for payload in ws.sent_json if payload.get("type") == "audio_chunk"]
-        self.assertEqual(len(chunks), 1)
-        self.assertEqual(chunks[0]["kind"], "wake_greeting")
+        reply_texts = [payload for payload in ws.sent_json if payload.get("event") == "reply_text"]
+        self.assertEqual(len(reply_texts), 1)
+        self.assertEqual(reply_texts[0]["data"]["kind"], "wake_greeting")
+        self.assertEqual(reply_texts[0]["data"]["text"], "你好设备。")
+        await wait_until(lambda: len(ws.sent_binary) == 1)
         self.assertEqual(tts.requests[0].text, "你好设备。")
         self.assertEqual(asr.requests, [])
         self.assertNotIn("agent_session_key", repr(ws.sent_json))
+        self.assertEqual(len(ws.sent_binary), 1)
 
         ws.push_json({"type": "end", "session_id": SESSION_ID, "trace_id": "bye"})
         await running
@@ -64,13 +67,12 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(asr.requests[0].audio_bytes, b"\x01\x00\x02\x00")
         self.assertEqual(agent.stream_requests[0].user_text, "你好")
         self.assertEqual([request.text for request in tts.requests], ["收到，马上来。"])
-        chunks = [payload for payload in ws.sent_json if payload.get("type") == "audio_chunk"]
-        self.assertEqual([chunk["text"] for chunk in chunks], ["收到，马上来。"])
-        self.assertEqual(chunks[0]["kind"], "reply")
-        self.assertEqual(chunks[0]["session_id"], SESSION_ID)
-        self.assertEqual(chunks[0]["turn_id"], TURN_ID)
-        self.assertEqual(chunks[0]["audio_format"], "pcm_s16le")
-        self.assertEqual(chunks[0]["sample_rate"], 24000)
+        reply_texts = [payload for payload in ws.sent_json if payload.get("event") == "reply_text"]
+        self.assertEqual([payload["data"]["text"] for payload in reply_texts], [tts.requests[0].text])
+        self.assertEqual(reply_texts[0]["data"]["kind"], "reply")
+        self.assertEqual(reply_texts[0]["session_id"], SESSION_ID)
+        self.assertEqual(reply_texts[0]["turn_id"], TURN_ID)
+        self.assertEqual(ws.sent_json[0]["output_audio_config"]["sample_rate"], 24000)
         self.assertEqual(ws.sent_json[-1]["event"], "turn_done")
         self.assertEqual(ws.sent_binary and len(ws.sent_binary[0]) > 0, True)
         self.assertNotIn("agent_session_key", repr(ws.sent_json))
@@ -255,6 +257,10 @@ class FakeTtsClient:
         self.requests.append(request)
         return tts_result()
 
+    async def stream_synthesize(self, request: TtsRequest) -> AsyncIterator[TtsAudioRef]:
+        result = await self.synthesize(request)
+        yield result.audio
+
     async def close(self, *, drain: bool = True, timeout_s: float = 10.0) -> None:
         return None
 
@@ -274,6 +280,10 @@ class BlockingTtsClient(FakeTtsClient):
             self.cancelled = True
             raise
         raise AssertionError("blocking TTS should be cancelled")
+
+    async def stream_synthesize(self, request: TtsRequest) -> AsyncIterator[TtsAudioRef]:
+        result = await self.synthesize(request)
+        yield result.audio
 
 
 def connect_payload(*, output_sample_rate: int = 16000) -> dict[str, object]:

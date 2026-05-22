@@ -10,13 +10,14 @@ ESP32-S3 Device
   -> cloud_new.app.server.WebSocketTransport
   -> cloud_new.app.gateway.Gateway
   -> cloud_new.app.device_session.DeviceSession
+  -> cloud_new.audio.endpoint_detector.AudioEndpointDetector
   -> cloud_new.pipeline.voice_pipeline.VoicePipeline
   -> ASR client
   -> Pre-Agent Router
   -> Agent client streaming
-  -> TTS client
-  -> cloud_new.audio.audio_normalizer.AudioNormalizer
-  -> audio_chunk JSON + binary PCM
+  -> TTS client streaming
+  -> cloud_new.audio.streaming_resampler.StreamingPcmResampler / AudioNormalizer
+  -> reply_text event + continuous binary PCM
 ```
 
 ## 关键源码入口
@@ -27,9 +28,11 @@ ESP32-S3 Device
 | `cloud_new/app/gateway.py` | 只处理连接第一帧 `connect`，校验设备和音频能力，按 `device_id` 管理连接替换。 |
 | `cloud_new/app/device_session.py` | 管理单设备 session、turn、cancel/end、idle timeout 和下行消息。 |
 | `cloud_new/app/factory.py` | 从 ASR / Agent / TTS 配置创建 Gateway。 |
-| `cloud_new/pipeline/voice_pipeline.py` | 编排 ASR、Agent、TTS 和音频 chunk 输出。 |
+| `cloud_new/pipeline/voice_pipeline.py` | 编排 ASR、Agent、TTS streaming 和设备 PCM 输出。 |
 | `cloud_new/pipeline/pre_agent_router.py` | 在 Agent 前处理停止、退出和设备动作等控制词。 |
-| `cloud_new/audio/audio_normalizer.py` | 将 TTS 输出归一化为设备协商的 PCM。 |
+| `cloud_new/audio/endpoint_detector.py` | 对 active upstream PCM stream 做服务端端点检测，只判断音频边界。 |
+| `cloud_new/audio/audio_normalizer.py` | 将 one-shot TTS 输出归一化为设备协商的 PCM。 |
+| `cloud_new/audio/streaming_resampler.py` | 将 streaming TTS raw PCM 增量重采样为设备协商的 PCM。 |
 | `cloud_new/clients/` | ASR / Agent / TTS provider client 抽象和具体实现。 |
 
 ## 模块职责
@@ -56,12 +59,15 @@ DeviceSession 是单设备连接的状态机：
 
 - `hello` 创建 active session。
 - `audio` 创建一轮 voice job。
+- `audio_stream_start` 创建持续上行音频流；后续 binary PCM 由服务端端点检测切出 ASR turn。
 - `cancel` 取消当前 voice job，但保留 active session。
 - `end` 结束 active session。
 - provider 失败只结束当前 turn。
-- 下发 `connect_ack`、`hello_ack`、`event`、`audio_chunk`、`error`、`disconnect`。
+- 下发 `connect_ack`、`hello_ack`、`event`、独立 binary PCM、`error`、`disconnect`。
 
 DeviceSession 为每个连接持有独立 VoicePipeline，因此 pipeline 的 cancel 状态按设备连接隔离；ASR / Agent / TTS client 可由 factory 复用。
+
+服务端端点检测属于 DeviceSession 的 active stream 边界：它只消费 `connect.input_audio_config` 对应的 PCM，输出“是否到达语音尾端”。它不判断 WakeNet、不判断 stop intent，也不直接调用 Agent/TTS。检测到 endpoint 后，DeviceSession flush 当前 streaming ASR session，处理 `asr_final`，然后在同一个 upstream stream 内创建下一段 ASR session。
 
 ### VoicePipeline
 
@@ -71,9 +77,9 @@ VoicePipeline 编排一轮音频处理：
 2. 通过 Pre-Agent Router 处理控制词和 agent hint。
 3. 调用 Agent client 生成回复，支持 streaming delta。
 4. 按句子边界切分 TTS 请求。
-5. 调用 TTS client 合成音频。
-6. 将音频归一化为设备输出配置。
-7. 产出一个或多个 `PipelineAudioChunk`。
+5. 句子进入 TTS 前触发 `reply_text` 回调，供设备展示。
+6. 调用 TTS client streaming 合成音频。
+7. 将 provider 音频增量归一化为设备输出配置，并产出一个或多个 `PipelineAudioChunk`。主路径由 DeviceSession 只取其中 PCM，以独立 binary frame 下发；`audio_chunk` metadata 仅保留为回滚路径。
 
 ### Clients / Providers
 

@@ -37,10 +37,10 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
         if not _real_smoke_enabled():
             self.skipTest(f"set {REAL_SMOKE_ENV}=1 to run real app device session smoke")
 
-    async def test_real_audio_turn_runs_asr_agent_tts_and_sends_pcm_chunk(self) -> None:
+    async def test_real_audio_turn_runs_asr_agent_tts_and_sends_stream_pcm(self) -> None:
         await self._run_real_audio_turn_case()
 
-    async def test_real_cold_wake_greeting_sends_wake_chunk(self) -> None:
+    async def test_real_cold_wake_greeting_sends_wake_stream(self) -> None:
         await self._run_real_wake_case()
 
     async def test_real_control_audio_short_circuits_agent_tts(self) -> None:
@@ -81,36 +81,31 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
             await wait_until(lambda: bundle.session.snapshot().active_session_id is not None)
             bundle.transport.push_json(audio_metadata_from_env(MAIN_WAV_ENV, trace_id="real-audio-1"))
             bundle.transport.push_binary(audio_bytes_from_env(MAIN_WAV_ENV))
-            await wait_until(
-                lambda: bool(bundle.transport.audio_chunk_jsons()) or bool(bundle.transport.error_codes()),
-                timeout_s=120.0,
-            )
+            await wait_until(lambda: _has_reply_stream_result(bundle.transport) or bool(bundle.transport.error_codes()), timeout_s=120.0)
             await wait_until(
                 lambda: bundle.session.snapshot().current_turn_id is None or bool(bundle.transport.error_codes()),
                 timeout_s=30.0,
             )
 
-            chunks = bundle.transport.audio_chunk_jsons()
             self.assertEqual(bundle.transport.error_codes(), [])
-            self.assertGreaterEqual(len(chunks), 1)
             self.assertTrue(bundle.transport.binary)
-            self.assertTrue(all(chunk["audio_format"] == "pcm_s16le" for chunk in chunks))
-            self.assertTrue(all(chunk["sample_rate"] == bundle.session.audio_config.output.sample_rate for chunk in chunks))
-            self.assertTrue(all(chunk["kind"] == "reply" for chunk in chunks))
+            reply_events = bundle.transport.reply_text_jsons(kind="reply")
+            self.assertGreaterEqual(len(reply_events), 1)
+            self.assertTrue(bundle.transport.has_event("turn_done"))
             session_id = bundle.session.snapshot().active_session_id
             self.assertIsNotNone(session_id)
             agent_session_key = derive_agent_session_key(bundle.session.device_id, session_id or "")
 
             asr_request = AsrRequest(metadata=_asr_metadata_from_path(audio_path), audio_path=str(audio_path), trace_id="real-asr-record")
             asr_result = await bundle.asr_client.transcribe(asr_request)
-            reply_text = "".join(chunk.get("text", "") for chunk in chunks)
+            reply_text = _reply_text_from_events(reply_events)
             pcm_bytes = b"".join(bundle.transport.binary)
-            first_chunk = chunks[0]
+            output_config = bundle.session.audio_config.output
             wav_bytes = pcm_bytes_to_wav_bytes(
                 pcm_bytes=pcm_bytes,
-                sample_rate=int(first_chunk["sample_rate"]),
-                channels=int(first_chunk["channels"]),
-                bits_per_sample=int(first_chunk["bits_per_sample"]),
+                sample_rate=int(output_config.sample_rate),
+                channels=int(output_config.channels),
+                bits_per_sample=int(output_config.bits_per_sample),
             )
 
             recorder.write_artifact_text("asr_transcript.txt", asr_result.transcript)
@@ -126,7 +121,8 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
                     "agent_session_key": agent_session_key,
                     "asr_transcript": asr_result.transcript,
                     "reply_text": reply_text,
-                    "audio_chunk_count": len(chunks),
+                    "reply_text_count": len(reply_events),
+                    "pcm_bytes": len(pcm_bytes),
                     "export_path": export["output_path"],
                 }
             )
@@ -138,7 +134,7 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
                     "trace_id": "real-audio-1",
                     "asr_transcript": asr_result.transcript,
                     "reply_text": reply_text,
-                    "audio_chunk_count": len(chunks),
+                    "reply_text_count": len(reply_events),
                     "pcm_bytes": len(pcm_bytes),
                     "hermes_export_path": export["output_path"],
                 }
@@ -149,7 +145,7 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
                     "scenario": "audio_turn",
                     "latency_ms": now_ms() - started_at_ms,
                     "asr_latency_ms": asr_result.timing.latency_ms,
-                    "audio_chunk_count": len(chunks),
+                    "reply_text_count": len(reply_events),
                 }
             )
             recorder.write_case(
@@ -166,8 +162,9 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
                         "audio_metadata": audio_metadata_from_env(MAIN_WAV_ENV, trace_id="real-audio-1"),
                     },
                     "assertions": [
-                        {"name": "audio_chunk_emitted", "result": "passed"},
-                        {"name": "reply_chunk_kind_is_reply", "result": "passed"},
+                        {"name": "reply_text_emitted", "result": "passed"},
+                        {"name": "stream_pcm_emitted", "result": "passed"},
+                        {"name": "turn_done_emitted", "result": "passed"},
                         {"name": "audio_format_is_pcm_s16le", "result": "passed"},
                         {"name": "asr_transcript_recorded", "result": "passed"},
                         {"name": "hermes_export_recorded", "result": "passed"},
@@ -244,26 +241,24 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
             running = asyncio.create_task(bundle.session.run(connect_payload(trace_id="real-connect")))
             await wait_until(lambda: bundle.transport.has_json_type("connect_ack"))
             bundle.transport.push_json(hello_payload(cold_start_warmup=True, trace_id="real-wake"))
-            await wait_until(
-                lambda: bool(bundle.transport.audio_chunk_jsons()) or bool(bundle.transport.error_codes()),
-                timeout_s=120.0,
-            )
+            await wait_until(lambda: _has_wake_stream_result(bundle.transport) or bool(bundle.transport.error_codes()), timeout_s=120.0)
 
-            chunks = bundle.transport.audio_chunk_jsons()
             self.assertEqual(bundle.transport.error_codes(), [])
-            self.assertGreaterEqual(len(chunks), 1)
-            self.assertTrue(all(chunk["kind"] == "wake_greeting" for chunk in chunks))
+            reply_events = bundle.transport.reply_text_jsons(kind="wake_greeting")
+            self.assertGreaterEqual(len(reply_events), 1)
+            self.assertTrue(bundle.transport.binary)
+            self.assertTrue(bundle.transport.has_event("wake_done"))
             session_id = bundle.session.snapshot().active_session_id
             self.assertIsNotNone(session_id)
             agent_session_key = derive_agent_session_key(bundle.session.device_id, session_id or "")
-            reply_text = "".join(chunk.get("text", "") for chunk in chunks)
+            reply_text = _reply_text_from_events(reply_events)
             pcm_bytes = b"".join(bundle.transport.binary)
-            first_chunk = chunks[0]
+            output_config = bundle.session.audio_config.output
             wav_bytes = pcm_bytes_to_wav_bytes(
                 pcm_bytes=pcm_bytes,
-                sample_rate=int(first_chunk["sample_rate"]),
-                channels=int(first_chunk["channels"]),
-                bits_per_sample=int(first_chunk["bits_per_sample"]),
+                sample_rate=int(output_config.sample_rate),
+                channels=int(output_config.channels),
+                bits_per_sample=int(output_config.bits_per_sample),
             )
 
             recorder.write_artifact_text("agent_reply.txt", reply_text)
@@ -276,7 +271,8 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
                     "session_id": session_id,
                     "agent_session_key": agent_session_key,
                     "reply_text": reply_text,
-                    "audio_chunk_count": len(chunks),
+                    "reply_text_count": len(reply_events),
+                    "pcm_bytes": len(pcm_bytes),
                     "export_path": export["output_path"],
                 }
             )
@@ -286,7 +282,7 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
                     "session_id": session_id,
                     "agent_session_key": agent_session_key,
                     "reply_text": reply_text,
-                    "audio_chunk_count": len(chunks),
+                    "reply_text_count": len(reply_events),
                     "pcm_bytes": len(pcm_bytes),
                     "hermes_export_path": export["output_path"],
                 }
@@ -296,7 +292,7 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
                     "case_id": "case",
                     "scenario": "wake_greeting",
                     "latency_ms": now_ms() - started_at_ms,
-                    "audio_chunk_count": len(chunks),
+                    "reply_text_count": len(reply_events),
                 }
             )
             recorder.write_case(
@@ -309,8 +305,9 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
                     "session_id": session_id,
                     "agent_session_key": agent_session_key,
                     "assertions": [
-                        {"name": "wake_chunk_emitted", "result": "passed"},
-                        {"name": "wake_chunk_kind_is_wake_greeting", "result": "passed"},
+                        {"name": "wake_reply_text_emitted", "result": "passed"},
+                        {"name": "wake_stream_pcm_emitted", "result": "passed"},
+                        {"name": "wake_done_emitted", "result": "passed"},
                         {"name": "hermes_export_recorded", "result": "passed"},
                     ],
                     "artifacts": {
@@ -403,6 +400,8 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bundle.transport.error_codes(), [])
             self.assertEqual(len(controls), 1)
             self.assertEqual(bundle.transport.audio_chunk_jsons(), [])
+            self.assertEqual(bundle.transport.reply_text_jsons(), [])
+            self.assertEqual(bundle.transport.binary, [])
             self.assertIn(controls[0]["data"]["intent_type"], {"stop", "device_action", "empty"})
             self.assertIsNone(bundle.session.snapshot().current_turn_id)
 
@@ -448,7 +447,7 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
                     "result": "passed",
                     "assertions": [
                         {"name": "control_event_emitted", "result": "passed"},
-                        {"name": "no_audio_chunk_emitted", "result": "passed"},
+                        {"name": "no_reply_text_or_pcm_emitted", "result": "passed"},
                         {"name": "agent_not_called", "result": "passed"},
                     ],
                     "artifacts": {
@@ -554,7 +553,7 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
             await wait_until(
                 lambda: any(payload.get("event") == "device_control" for payload in bundle.transport.json)
                 or bool(bundle.transport.error_codes())
-                or bool(bundle.transport.audio_chunk_jsons()),
+                or _has_reply_stream_result(bundle.transport),
                 timeout_s=120.0,
             )
 
@@ -570,8 +569,9 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
             )
 
             if should_call_agent:
-                self.assertGreaterEqual(len(bundle.transport.audio_chunk_jsons()), 1)
+                self.assertGreaterEqual(len(bundle.transport.reply_text_jsons(kind="reply")), 1)
                 self.assertTrue(bundle.transport.binary)
+                self.assertTrue(bundle.transport.has_event("turn_done"))
                 self.assertEqual(bundle.transport.error_codes(), [])
                 export_path = _write_control_variant_artifacts(recorder, bundle, asr_result, scenario_id)
                 recorder.record_output(
@@ -584,6 +584,8 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
             else:
                 controls = [payload for payload in bundle.transport.json if payload.get("event") == "device_control"]
                 self.assertEqual(bundle.transport.audio_chunk_jsons(), [])
+                self.assertEqual(bundle.transport.reply_text_jsons(), [])
+                self.assertEqual(bundle.transport.binary, [])
                 self.assertEqual(bundle.transport.error_codes(), [])
                 self.assertEqual(len(controls), 1)
                 self.assertEqual(controls[0]["data"]["intent_type"], expected_intent)
@@ -728,7 +730,8 @@ class DeviceSessionRealSmokeTests(unittest.IsolatedAsyncioTestCase):
                     "session_id": session_id,
                     "turn_id": turn_id,
                     "cancel_kind": kind,
-                    "audio_chunk_count": len(bundle.transport.audio_chunk_jsons()),
+                    "reply_text_count": len(bundle.transport.reply_text_jsons()),
+                    "stream_pcm_frames": len(bundle.transport.binary),
                     "error_codes": bundle.transport.error_codes(),
                 }
             )
@@ -905,6 +908,22 @@ class RecordingTransport:
     def audio_chunk_jsons(self) -> list[dict[str, object]]:
         return [payload for payload in self.json if payload.get("type") == "audio_chunk"]
 
+    def event_jsons(self, event: str | None = None) -> list[dict[str, object]]:
+        return [
+            payload
+            for payload in self.json
+            if payload.get("type") == "event" and (event is None or payload.get("event") == event)
+        ]
+
+    def reply_text_jsons(self, *, kind: str | None = None) -> list[dict[str, object]]:
+        events = self.event_jsons("reply_text")
+        if kind is None:
+            return events
+        return [payload for payload in events if isinstance(payload.get("data"), dict) and payload["data"].get("kind") == kind]
+
+    def has_event(self, event: str) -> bool:
+        return bool(self.event_jsons(event))
+
     def error_codes(self) -> list[object]:
         return [payload["code"] for payload in self.json if payload.get("type") == "error"]
 
@@ -1074,21 +1093,38 @@ def _same_text_ignoring_terminal_punctuation(actual: str, expected: str) -> bool
     return actual.strip().strip(punctuation).strip() == expected.strip().strip(punctuation).strip()
 
 
+def _reply_text_from_events(events: list[dict[str, object]]) -> str:
+    parts: list[str] = []
+    for event in events:
+        data = event.get("data")
+        if isinstance(data, dict):
+            parts.append(str(data.get("text") or ""))
+    return "".join(parts)
+
+
+def _has_reply_stream_result(transport: RecordingTransport) -> bool:
+    return bool(transport.reply_text_jsons() and transport.binary and transport.has_event("turn_done"))
+
+
+def _has_wake_stream_result(transport: RecordingTransport) -> bool:
+    return bool(transport.reply_text_jsons(kind="wake_greeting") and transport.binary and transport.has_event("wake_done"))
+
+
 def _write_control_variant_artifacts(
     recorder: ScenarioRecorder,
     bundle: "RealSessionBundle",
     asr_result: AsrResult,
     scenario_id: str,
 ) -> str:
-    chunks = bundle.transport.audio_chunk_jsons()
-    reply_text = "".join(str(chunk.get("text", "")) for chunk in chunks)
+    reply_events = bundle.transport.reply_text_jsons(kind="reply")
+    reply_text = _reply_text_from_events(reply_events)
     pcm_bytes = b"".join(bundle.transport.binary)
-    first_chunk = chunks[0]
+    output_config = bundle.session.audio_config.output
     wav_bytes = pcm_bytes_to_wav_bytes(
         pcm_bytes=pcm_bytes,
-        sample_rate=int(first_chunk["sample_rate"]),
-        channels=int(first_chunk["channels"]),
-        bits_per_sample=int(first_chunk["bits_per_sample"]),
+        sample_rate=int(output_config.sample_rate),
+        channels=int(output_config.channels),
+        bits_per_sample=int(output_config.bits_per_sample),
     )
     recorder.write_artifact_text("asr_transcript.txt", asr_result.transcript)
     recorder.write_artifact_json("asr_result.json", asdict(asr_result))

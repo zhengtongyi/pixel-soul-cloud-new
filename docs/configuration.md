@@ -114,6 +114,23 @@ export AGENT_MODEL=deepseek-v4-flash
 
 `DeviceSession` 会按连接时协商的输出配置创建 VoicePipeline，并要求每轮 `audio` metadata 与输入配置一致。
 
+## 服务端端点检测配置
+
+流式主路径下，设备 WakeNet 后持续上行 `pcm_s16le / 16000Hz / mono / 16-bit` PCM；Cloud 在 active stream 内用 server-side endpointing 切分 ASR turn。端点检测只判断音频边界，不判断唤醒词、业务意图或停止命令。
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `PIXEL_SOUL_VAD_PROVIDER` | `rms` | 端点检测 provider。可选 `rms`、`silero`。 |
+| `PIXEL_SOUL_VAD_RMS_THRESHOLD` | `80` | RMS fallback 的语音阈值。 |
+| `PIXEL_SOUL_VAD_THRESHOLD` | `0.20` | Silero ONNX 语音概率阈值。 |
+| `PIXEL_SOUL_VAD_MIN_SPEECH_MS` | RMS `160` / Silero `100` | 进入 active speech 前需要累计的最短语音时间。 |
+| `PIXEL_SOUL_VAD_MIN_SILENCE_MS` | `900` | active speech 后判定 endpoint 所需尾静音时间。 |
+| `PIXEL_SOUL_VAD_CHUNK_MS` | `32` | Silero ONNX 推理 chunk 大小。 |
+| `PIXEL_SOUL_VAD_MODEL_PATH` | 空 | Silero ONNX 模型文件路径。 |
+| `PIXEL_SOUL_VAD_MODEL_DIR` | `models/silero-vad-onnx` | 未设置模型文件时查找 `silero_vad.onnx` 的目录。 |
+
+默认 `rms` 只作为无依赖 smoke 兜底，真实抗噪声能力有限。切到 `silero` 时需要在运行环境安装 `numpy`、`onnxruntime`，并把模型放在本地 runtime 目录或通过 `PIXEL_SOUL_VAD_MODEL_PATH` 指定。
+
 ## 测试和 smoke 环境变量
 
 | 环境变量 | 用途 |

@@ -27,7 +27,7 @@ def validate_output_config(output: TtsOutputConfig, *, provider: str) -> None:
     if mode not in {"bytes", "file"}:
         raise TtsInputError(TTS_INVALID_CONFIG, f"unsupported TTS output mode: {output.mode}", provider=provider)
     preferred_format = output.preferred_format.strip().lower() if output.preferred_format else None
-    if preferred_format not in {None, "wav"}:
+    if preferred_format not in {None, "wav", "raw"}:
         raise TtsInputError(
             TTS_INVALID_CONFIG,
             f"unsupported TTS preferred_format: {output.preferred_format}",

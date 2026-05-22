@@ -736,7 +736,7 @@ class _GptSovitsMockServer:
                 owner.paths.append(self.path)
                 length = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(length)
-                if self.path != "/":
+                if self.path not in {"/", "/tts"}:
                     self.send_error(404)
                     return
                 owner.payloads.append(json.loads(body.decode("utf-8")))

@@ -166,9 +166,9 @@ def _get_model() -> Any:
         "gpu_memory_utilization": float(os.environ.get("QWEN3_ASR_GPU_MEMORY_UTILIZATION", "0.8")),
         "max_new_tokens": int(os.environ.get("QWEN3_ASR_STREAM_MAX_NEW_TOKENS", "32")),
     }
-    max_model_len = os.environ.get("QWEN3_ASR_MAX_MODEL_LEN")
-    if max_model_len:
-        kwargs["max_model_len"] = int(max_model_len)
+    # vLLM 会按模型默认 65536 上下文预留 KV cache；本地 8GB 级显存无法启动。
+    # 设备流式 ASR 每次只处理短语音，默认 8192 更适合作为开发机启动基线。
+    kwargs["max_model_len"] = int(os.environ.get("QWEN3_ASR_MAX_MODEL_LEN", "8192"))
     tensor_parallel_size = os.environ.get("QWEN3_ASR_TENSOR_PARALLEL_SIZE")
     if tensor_parallel_size:
         kwargs["tensor_parallel_size"] = int(tensor_parallel_size)

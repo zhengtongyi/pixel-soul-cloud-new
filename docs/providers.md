@@ -29,6 +29,10 @@ Pixel Soul Cloud 通过 clients 层适配外部 ASR、Agent 和 TTS provider。g
 
 ASR client 接收设备上传的音频，输出 transcript 和 provider timing。
 
+流式设备协议中的 server-side endpointing 不属于 ASR provider：Cloud 先在 `DeviceSession` active stream 边界用 `AudioEndpointDetector` 判断语音尾端，再调用 streaming ASR session `finish()` 取得 final transcript。这样 provider client 只负责 ASR HTTP / 模型适配，不承担 WakeNet、stop intent 或设备状态机职责。
+
+端点检测默认使用轻量 RMS detector，便于无额外模型依赖的本地 smoke；真实部署可通过环境变量切换到 Silero ONNX VAD。Silero 模型不提交到仓库，参考旧工程资源：`D:\Tools\ESP-IDF\projects\LLM_Agent\models\silero-vad-onnx\silero_vad.onnx`。
+
 ### `qwen3_api`
 
 - 通过 HTTP 调用外部 Qwen3-ASR server。
@@ -37,6 +41,7 @@ ASR client 接收设备上传的音频，输出 transcript 和 provider timing�
 - 本地 stack 默认通过 `deploy/local/qwen3_asr_wrapper.py` 暴露 `/v1/audio/transcriptions` 和 `/health`。
 - 设置 `PIXEL_SOUL_ASR_STREAMING=1` 时，本地 stack 改用 `deploy/local/qwen3_asr_streaming_wrapper.py`，额外暴露 `/v1/audio/streaming/start`、`/chunk`、`/finish` 和 `DELETE /session/{session_id}`；该 wrapper 依赖 Qwen3-ASR vLLM runtime，同时保留 `/v1/audio/transcriptions` 作为回滚路径。
 - 同一开关也会让 gateway 为 `DeviceSession` 注入 Qwen3 streaming HTTP client；设备走 `audio_stream_start + binary PCM` 时会实时调用 streaming endpoint，不再等 `audio_stream_end` 后才 one-shot 转写。
+- vLLM streaming ASR 对本地 GPU/内存要求更高；8GB 级开发机同跑 streaming ASR 和 GPT-SoVITS 可能启动后 EngineCore 退出。资源不足时保持默认 one-shot ASR wrapper，仍可验证设备 streaming 输入协议和 TTS streaming 下行。
 
 ### `qwen3_local`
 
@@ -63,7 +68,7 @@ Agent client 接收 ASR transcript，生成回复文本；`openai_chat` 支持 s
 
 ## TTS
 
-TTS client 接收一段回复文本，输出 provider 原始音频；随后由 AudioNormalizer 归一化为设备输出格式。
+TTS client 接收一段回复文本，主路径以 streaming 方式输出 provider 原始音频；随后由 Cloud 按设备 `connect.output_audio_config` 归一化或重采样为可直接播放的 PCM。旧 one-shot 输出仍保留为回滚路径。
 
 ### `gpt_sovits_api`
 
@@ -71,7 +76,8 @@ TTS client 接收一段回复文本，输出 provider 原始音频；随后由 A
 - 官方仓库：<https://github.com/RVC-Boss/GPT-SoVITS.git>。
 - 需要配置 `gpt_path`、`sovits_path`、voice preset 和参考音频/文本。
 - 可配置 top_k、top_p、temperature、speed、cut_punc 等 provider 参数。
-- GPT-SoVITS `api_v2.py` 的 `/tts` 支持 request 级 streaming；当前 v2ProPlus 模型 smoke 中，`streaming_mode=3` + `media_type=raw` 有明确首包收益，是后续 TTS streaming 接入的优先候选。
+- GPT-SoVITS `api_v2.py` 的 `/tts` 支持 request 级 streaming；当前主路径默认使用 `streaming_mode=3` + `media_type=raw`。
+- 当前 v2Pro/v2ProPlus raw 输出按 `pcm_s16le / mono / 32000Hz` 处理，Cloud 使用 FFmpeg `aresample=resampler=soxr` 增量重采样到设备协商输出，默认 `pcm_s16le / mono / 16000Hz`。
 - `api_v2.py` 不接收旧 `api.py` 的 `-s/-g` 参数，模型版本由 `-c` 指向的 `tts_infer.yaml` 决定。真实 smoke 应使用临时配置把 `custom.version` 设为 `v2ProPlus`，避免改写仓库默认配置。
 - `streaming_mode=true` 在 Python 中等价于 `1`，只走旧版分段返回；需要真实 token streaming 时使用数字 `2` 或 `3`。
 
@@ -81,9 +87,9 @@ TTS client 接收一段回复文本，输出 provider 原始音频；随后由 A
 
 | Provider | 真实 streaming 结论 | 备注 |
 |---|---|---|
-| GPT-SoVITS `api_v2.py` | 可用，优先候选。 | `streaming_mode=3` + `raw` 在短句/长句 smoke 中首包约 2.1-2.6s；非流式 raw 短句首包约 31.9s。 |
+| GPT-SoVITS `api_v2.py` | 可用，当前主路径。 | `streaming_mode=3` + `raw` 在短句/长句 smoke 中首包约 2.1-2.6s；非流式 raw 短句首包约 31.9s。 |
 
-后续 streaming TTS 接入应先围绕 GPT-SoVITS `api_v2.py` 做最小路径：`TtsClient` 流式输出接口、`VoicePipeline` 边生成边下发、`DeviceSession` 下行纯 binary PCM，以及独立句子级 reply text event。协议目标见 [ADR 0001](adr/0001-streaming-audio-plane.md)。
+当前接入边界：`TtsClient.stream_synthesize()` 逐片输出 provider 音频；`VoicePipeline` 在 Agent 句子进入 TTS 前发送 `reply_text`，随后边收 TTS 边产出设备 PCM；`DeviceSession` 下行纯 binary PCM，不再发送主路径 `audio_chunk`。协议目标见 [ADR 0001](adr/0001-streaming-audio-plane.md)。
 
 ## 已弃用 Provider 记录
 

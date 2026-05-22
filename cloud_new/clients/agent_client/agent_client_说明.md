@@ -540,11 +540,7 @@ mock 回复规则：
 mock-agent: <user_text>
 ```
 
-如果有 `agent_hint`：
-
-```text
-mock-agent: <user_text> (<agent_hint>)
-```
+`agent_hint` 只参与 provider diagnostics 和上层请求验证，不拼进 mock 回复文本，避免本地 E2E 把内部提示词当成可播报内容。
 
 mock streaming 行为：
 

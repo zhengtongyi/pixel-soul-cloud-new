@@ -286,7 +286,7 @@ queue、worker 和 warmup task 在进入 asyncio loop 后启动。正常 server 
    - 文本必须是非空字符串。
    - 文本长度不能超过 `max_text_chars`。
    - output mode 只能是 `bytes` 或 `file`。
-   - `preferred_format` 当前只支持 `wav` 或空。
+   - `preferred_format` 当前支持 `wav`、`raw` 或空；`raw` 用于 `stream_synthesize()` 主路径。
    - file 模式必须提供 `output_dir`。
    - `prompt_audio_bytes` 暂不支持。
 3. 调用 `_ensure_worker()`。

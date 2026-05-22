@@ -50,7 +50,7 @@ python -m unittest discover -s cloud_new/tests/audio
 | `cloud_new/tests/asr_client` | ASR client、配置、provider adapter 和 smoke 入口。 |
 | `cloud_new/tests/agent_client` | Agent client、stream parser 和 smoke 入口。 |
 | `cloud_new/tests/tts_client` | TTS client、provider adapter 和 real smoke。 |
-| `cloud_new/tests/audio` | 音频归一化。 |
+| `cloud_new/tests/audio` | 音频归一化、streaming resampler 和 server-side endpoint detector。 |
 
 ## Real smoke
 
@@ -60,7 +60,15 @@ python -m unittest discover -s cloud_new/tests/audio
 ./scripts/smoke_local_stack.sh
 ```
 
-该脚本会检查 ASR / TTS `/health`、上传 wav 验证 ASR、输入 `你好` 验证 TTS，并通过真实 WebSocket 验证 gateway 主路径。
+该脚本会检查 ASR / TTS `/health`、上传 wav 验证 ASR、输入 `你好` 验证 TTS，并通过真实 WebSocket 验证 gateway 主路径。gateway smoke 会发送 `audio_stream_start`、连续 PCM 和尾静音，不再发送 `audio_stream_end`，以覆盖 Cloud server-side endpointing。
+
+流式多场景 smoke：
+
+```bash
+python scripts/smoke_stream_scenarios.py
+```
+
+该脚本要求本地 stack 已启动，覆盖同一 upstream stream 内多轮 endpoint、句中短停顿不断句、首轮处理中插入 stop 音频后下发 `turn_cancelled(reason=stop_text)`、busy 中普通插话不取消不排队，以及静音/噪声不进入 Agent/TTS。
 
 真实 provider smoke 必须显式开启：
 
@@ -85,7 +93,7 @@ python -m unittest discover -s cloud_new/tests/audio
 
 ### TTS streaming provider probe
 
-TTS streaming 能力验证使用独立 probe，不走当前 `TtsClient.synthesize()` 接口，因为 `TtsClient` 现阶段仍是整段音频输出。
+TTS streaming 能力验证使用独立 probe，也覆盖当前 `TtsClient.stream_synthesize()` 主路径。`TtsClient.synthesize()` 仍保留为 one-shot 回滚接口。
 
 GPT-SoVITS `api_v2.py` 示例：
 
@@ -123,6 +131,11 @@ cloud_new/tests/record/v0.6/scenarios/<scenario_id>/latest/
 | `app_device_session_real_audio_control1..5` | 控制词和普通语音路由。 |
 | `app_device_session_real_interrupt_during_turn` | turn 处理中收到 `end`。 |
 | `app_device_session_real_disconnect_during_turn` | turn 处理中 WebSocket 断连。 |
+
+server-side endpointing 的默认测试覆盖：
+
+- `cloud_new/tests/audio/test_endpoint_detector.py`：语音后足够静音触发 endpoint、短静音不触发、句中短停顿不切断一轮、纯静音不触发。
+- `cloud_new/tests/app/test_device_session.py`：不发送 `audio_stream_end` 也能完成一轮；endpoint 后无 final 只发 `turn_done`；同一 stream 内多次 endpoint 支持多轮；busy 状态下 stop final 触发 `turn_cancelled`；busy 状态下频繁普通插话不取消、不排队。
 
 ## 人工 App AI cases
 

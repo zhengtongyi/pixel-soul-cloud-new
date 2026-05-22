@@ -82,12 +82,14 @@ cloud_new/scripts/start_gpt_sovits_api.sh
 cloud_new/scripts/stop_gpt_sovits_api.sh
 ```
 
-这些脚本默认使用：
+这些脚本默认启动 GPT-SoVITS `api_v2.py`，使用 `/tts` streaming endpoint。默认运行参数：
 
 ```text
 GPT_SOVITS_ROOT=$HOME/ai/GPT-SoVITS
 GPT_SOVITS_PYTHON=$HOME/miniconda3/envs/gpt-sovits/bin/python
 GPT_SOVITS_PORT=9880
+GPT_SOVITS_MODEL_VERSION=v2ProPlus
+GPT_SOVITS_DEVICE=cpu
 ```
 
 如果你的 GPT-SoVITS 仓库、Python 环境或模型路径不同，可以通过环境变量覆盖。GPT-SoVITS 模型和虚拟环境不放入本仓库。
@@ -101,6 +103,7 @@ GPT_SOVITS_PORT=9880
 | `PIXEL_SOUL_ASR_PORT` | `8001` | Qwen3-ASR wrapper 端口。 |
 | `PIXEL_SOUL_ASR_STREAMING` | `0` | 设置为 `1` 时启动 `qwen3_asr_streaming_wrapper:app`，并让 gateway 的设备 streaming 协议接入该 endpoint；one-shot endpoint 仍保留。 |
 | `PIXEL_SOUL_ASR_WRAPPER_MODULE` | 自动选择 | 显式覆盖 ASR uvicorn app；未设置时按 `PIXEL_SOUL_ASR_STREAMING` 选择 wrapper。 |
+| `QWEN3_ASR_MAX_MODEL_LEN` | `8192` | streaming ASR vLLM 上下文长度；默认值面向 8GB 级开发显存，显存更大时可调高。 |
 | `PIXEL_SOUL_TTS_PORT` | `9880` | GPT-SoVITS API 端口。 |
 | `PIXEL_SOUL_GATEWAY_PORT` | `8765` | gateway WebSocket 端口。 |
 | `PIXEL_SOUL_LOCAL_AGENT_PROVIDER` | `mock` | 本地 stack 默认 Agent provider。 |
@@ -113,6 +116,12 @@ GPT_SOVITS_PORT=9880
 | `GPT_SOVITS_PYTHON` | `$HOME/miniconda3/envs/gpt-sovits/bin/python` | GPT-SoVITS Python 解释器。 |
 | `GPT_SOVITS_GPT_PATH` | `GPT_SoVITS/pretrained_models/s1v3.ckpt` | GPT 模型路径，可相对 `GPT_SOVITS_ROOT`。 |
 | `GPT_SOVITS_SOVITS_PATH` | `GPT_SoVITS/pretrained_models/v2Pro/s2Gv2ProPlus.pth` | SoVITS 模型路径，可相对 `GPT_SOVITS_ROOT`。 |
+| `GPT_SOVITS_MODEL_VERSION` | `v2ProPlus` | 写入临时 `tts_infer.yaml` 的模型版本。 |
+| `GPT_SOVITS_DEVICE` | `cpu` | 写入临时 `tts_infer.yaml` 的推理设备；当前公开脚本默认 CPU，避免不兼容 GPU 直接失败。 |
+| `GPT_SOVITS_IS_HALF` | `false` | 写入临时 `tts_infer.yaml` 的半精度开关。 |
+| `PIXEL_SOUL_VAD_PROVIDER` | `rms` | Cloud server-side endpointing provider；可设为 `silero`。 |
+| `PIXEL_SOUL_VAD_MODEL_PATH` | 空 | Silero ONNX 模型路径；模型不放入仓库。 |
+| `PIXEL_SOUL_SMOKE_ENDPOINT_SILENCE_MS` | `1200` | gateway smoke 在 WAV 后追加的尾静音，用于触发 Cloud endpoint。 |
 | `PIP_INDEX_URL` | 阿里云 PyPI 镜像 | pip 安装源。 |
 
 需要真实 Hermes / OpenAI-compatible Agent 时：
@@ -134,8 +143,16 @@ export API_SERVER_KEY=...
 - ASR `/health`：确认 Qwen3-ASR wrapper 已加载模型。
 - TTS TCP：确认 GPT-SoVITS API 端口可连接。
 - ASR：上传默认 wav，要求返回非空 transcript。
-- TTS：输入 `你好`，要求返回非空 wav。
-- gateway：通过真实 WebSocket 完成 `connect -> hello -> audio -> audio_chunk + binary`。
+- TTS：输入 `你好`，要求 GPT-SoVITS `/tts` streaming 返回非空 raw PCM。
+- gateway：通过真实 WebSocket 完成 `connect -> hello -> audio_stream_start -> binary PCM + 尾静音 -> server-side endpoint -> reply_text + binary PCM -> turn_done`。旧 one-shot `audio -> audio_chunk + binary` 仅作为回滚 smoke。
+
+本地 stack 已启动后，可额外运行流式场景 smoke：
+
+```bash
+python scripts/smoke_stream_scenarios.py
+```
+
+该脚本覆盖同一 upstream stream 内连续两轮，以及首轮处理中插入 stop 音频触发 `turn_cancelled(reason=stop_text)`。
 
 启用 streaming ASR wrapper：
 
@@ -144,6 +161,8 @@ PIXEL_SOUL_ASR_STREAMING=1 ./scripts/start_local_stack.sh
 ```
 
 该开关同时切换本地 Qwen3-ASR provider wrapper 和 gateway 的 streaming ASR client。设备 WebSocket 的 streaming ASR 协议见 [协议说明](protocol.md)，旧 one-shot `audio` 路径仍可作为回滚路径。
+
+注意：默认本地 stack 仍使用 one-shot Qwen3-ASR wrapper，设备侧和 gateway 协议已经按 `audio_stream_start + binary PCM` 接入。`PIXEL_SOUL_ASR_STREAMING=1` 依赖 Qwen3-ASR vLLM runtime，和 GPT-SoVITS 同机运行时可能受显存/内存限制；开发机资源不足时先保持默认 ASR wrapper，不影响验证双向音频协议和 streaming TTS 主链路。
 
 默认 ASR wav：
 
