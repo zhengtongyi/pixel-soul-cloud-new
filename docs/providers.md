@@ -1,6 +1,6 @@
 # Provider 说明
 
-Pixel Soul Cloud 通过 clients 层适配外部 ASR、Agent 和 TTS provider。gateway 负责调用 provider，不把模型塞进 gateway 进程。默认本地 stack 会以独立进程启动 Qwen3-ASR server、CosyVoice server 和 gateway；GPT-SoVITS 是可选 TTS provider。
+Pixel Soul Cloud 通过 clients 层适配外部 ASR、Agent 和 TTS provider。gateway 负责调用 provider，不把模型塞进 gateway 进程。默认本地路径使用 Qwen3-ASR、GPT-SoVITS 和 gateway；GPT-SoVITS server 由本地模型环境独立启动。
 
 ## 支持矩阵
 
@@ -10,7 +10,6 @@ Pixel Soul Cloud 通过 clients 层适配外部 ASR、Agent 和 TTS provider。g
 | ASR | `qwen3_local` | 本地 Qwen3-ASR 模型，需要额外依赖和本地模型路径。 | 否，但依赖本地模型环境 |
 | Agent | `openai_chat` | OpenAI-compatible Chat Completions / Hermes gateway，支持 streaming。 | 是 |
 | Agent | `mock` | 测试用 Agent。 | 否 |
-| TTS | `cosyvoice_api` | CosyVoice HTTP TTS 服务。 | 是 |
 | TTS | `gpt_sovits_api` | GPT-SoVITS HTTP TTS 服务，需要模型路径和 voice preset。 | 是 |
 | TTS | `voxcpm2` | VoxCPM2 MCP / Gradio 风格服务。 | 是 |
 
@@ -66,20 +65,33 @@ Agent client 接收 ASR transcript，生成回复文本；`openai_chat` 支持 s
 
 TTS client 接收一段回复文本，输出 provider 原始音频；随后由 AudioNormalizer 归一化为设备输出格式。
 
-### `cosyvoice_api`
-
-- 调用外部 CosyVoice HTTP 服务。
-- 支持 voice preset、prompt text、prompt wav 等配置。
-- 可配置保温间隔。
-- 本地 stack 默认通过 `deploy/local/cosyvoice_wrapper.py` 暴露 `/v1/audio/speech`。
-- CosyVoice 官方 `Matcha-TTS` 依赖通过 git 子模块和 `PYTHONPATH` 加载，不对 CosyVoice 仓库根目录执行 `pip install -e`。
-
 ### `gpt_sovits_api`
 
 - 调用外部 GPT-SoVITS HTTP 服务。
 - 官方仓库：<https://github.com/RVC-Boss/GPT-SoVITS.git>。
 - 需要配置 `gpt_path`、`sovits_path`、voice preset 和参考音频/文本。
 - 可配置 top_k、top_p、temperature、speed、cut_punc 等 provider 参数。
+- GPT-SoVITS `api_v2.py` 的 `/tts` 支持 request 级 streaming；当前 v2ProPlus 模型 smoke 中，`streaming_mode=3` + `media_type=raw` 有明确首包收益，是后续 TTS streaming 接入的优先候选。
+- `api_v2.py` 不接收旧 `api.py` 的 `-s/-g` 参数，模型版本由 `-c` 指向的 `tts_infer.yaml` 决定。真实 smoke 应使用临时配置把 `custom.version` 设为 `v2ProPlus`，避免改写仓库默认配置。
+- `streaming_mode=true` 在 Python 中等价于 `1`，只走旧版分段返回；需要真实 token streaming 时使用数字 `2` 或 `3`。
+
+## TTS streaming 可用性基线
+
+当前结论：
+
+| Provider | 真实 streaming 结论 | 备注 |
+|---|---|---|
+| GPT-SoVITS `api_v2.py` | 可用，优先候选。 | `streaming_mode=3` + `raw` 在短句/长句 smoke 中首包约 2.1-2.6s；非流式 raw 短句首包约 31.9s。 |
+
+后续 streaming TTS 接入应先围绕 GPT-SoVITS `api_v2.py` 做最小路径：`TtsClient` 流式输出接口、`VoicePipeline` 边生成边下发、`DeviceSession` 下行纯 binary PCM，以及独立句子级 reply text event。协议目标见 [ADR 0001](adr/0001-streaming-audio-plane.md)。
+
+## 已弃用 Provider 记录
+
+CosyVoice 曾作为候选 TTS provider 验证，当前已从仓库 client、默认配置和本地 stack 中移除，不再作为可运行路径维护。移除原因：
+
+- 原 wrapper 聚合完整 WAV 后返回，不是模型级流式 TTS；CPU workaround 下短句首包约 30.5s、长句约 81.7s，首包基本等同整段完成。
+- 官方 `runtime/python/fastapi/server.py` 虽使用 `StreamingResponse`，但当前 CosyVoice3 endpoint 存在 prompt wav tensor 二次 `load_wav()` 的断流问题。
+- 本机 GPU 路径不可作为可用基线：`torch 2.3.1+cu121` 能看到 RTX 5060，但不支持 `sm_120`，请求会报 `no kernel image is available for execution on the device`。fake `CUDA_HOME` 只能绕过 deepspeed 导入检查，不能解决 GPU kernel 执行问题。
 
 ### `voxcpm2`
 

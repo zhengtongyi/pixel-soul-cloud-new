@@ -65,7 +65,56 @@ PY
   done
 }
 
-if [[ ! -x "$(venv_python "$GATEWAY_VENV")" || ! -x "$(venv_python "$ASR_VENV")" || ! -x "$(venv_python "$TTS_VENV")" ]]; then
+tcp_ready() {
+  local _service="$1"
+  local host="$2"
+  local port="$3"
+  "$(python_bin)" - "$host" "$port" <<'PY'
+import socket
+import sys
+
+host = sys.argv[1]
+port = int(sys.argv[2])
+sock = socket.socket()
+sock.settimeout(1.0)
+try:
+    raise SystemExit(0 if sock.connect_ex((host, port)) == 0 else 1)
+finally:
+    sock.close()
+PY
+}
+
+wait_tcp_ready() {
+  local service="$1"
+  local host="$2"
+  local port="$3"
+  local started now
+  started="$(date +%s)"
+  while true; do
+    if tcp_ready "$service" "$host" "$port"; then
+      log "$service tcp ready: ${host}:${port}"
+      return
+    fi
+    now="$(date +%s)"
+    if (( now - started >= ${PIXEL_SOUL_LOCAL_READY_TIMEOUT_S:-300} )); then
+      log "$service tcp check timeout: ${host}:${port}"
+      log "start GPT-SoVITS first, for example: cloud_new/scripts/start_gpt_sovits_api.sh"
+      exit 1
+    fi
+    sleep 2
+  done
+}
+
+start_tts_if_needed() {
+  if tcp_ready tts "127.0.0.1" "$TTS_PORT"; then
+    log "tts already listening on port $TTS_PORT"
+    return
+  fi
+  log "starting GPT-SoVITS API on port $TTS_PORT"
+  GPT_SOVITS_PORT="$TTS_PORT" bash "$ROOT_DIR/cloud_new/scripts/start_gpt_sovits_api.sh"
+}
+
+if [[ ! -x "$(venv_python "$GATEWAY_VENV")" || ! -x "$(venv_python "$ASR_VENV")" ]]; then
   log "missing venv; run scripts/bootstrap_local_stack.sh first"
   exit 1
 fi
@@ -76,11 +125,8 @@ start_service asr "$ASR_PORT" "$LOG_DIR/asr.log" \
       "$(venv_python "$ASR_VENV")" -m uvicorn "$ASR_WRAPPER_MODULE" --host 0.0.0.0 --port "$ASR_PORT"
 wait_http_health asr "http://127.0.0.1:${ASR_PORT}/health"
 
-start_service tts "$TTS_PORT" "$LOG_DIR/tts.log" \
-  env PYTHONPATH="$COSYVOICE_REPO:$COSYVOICE_REPO/third_party/Matcha-TTS:$ROOT_DIR/deploy/local" \
-      COSYVOICE_MODEL_DIR="$COSYVOICE_MODEL_DIR" \
-      "$(venv_python "$TTS_VENV")" -m uvicorn cosyvoice_wrapper:app --host 0.0.0.0 --port "$TTS_PORT"
-wait_http_health tts "http://127.0.0.1:${TTS_PORT}/health"
+start_tts_if_needed
+wait_tcp_ready tts "127.0.0.1" "$TTS_PORT"
 
 start_service gateway "$GATEWAY_PORT" "$LOG_DIR/gateway.log" \
   env PYTHONPATH="$ROOT_DIR" \

@@ -10,7 +10,7 @@
 |---|---|---|
 | ASR | `asr_client/` | `qwen3_api`、`qwen3_local`。 |
 | Agent | `agent_client/` | `openai_chat`、`mock`。 |
-| TTS | `tts_client/` | `cosyvoice_api`、`gpt_sovits_api`、`voxcpm2`。 |
+| TTS | `tts_client/` | `gpt_sovits_api`、`voxcpm2`。 |
 
 ## 配置入口
 

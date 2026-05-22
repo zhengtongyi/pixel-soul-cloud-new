@@ -13,7 +13,6 @@ from typing import Any
 
 from cloud_new.audio import normalize_tts_audio
 from cloud_new.clients.tts_client import (
-    CosyVoicePreset,
     GptSovitsVoicePreset,
     TtsAudioRef,
     TtsClientConfig,
@@ -172,47 +171,13 @@ class TtsClientSmokeTests(unittest.TestCase):
         self.assertEqual(client.provider, "gpt_sovits_api")
         asyncio.run(client.close())
 
-    def test_cosyvoice_api_synthesizes_with_multipart_request(self) -> None:
-        audio_bytes = _make_wav_bytes(sample_rate=24000, channels=1, frames=240)
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            prompt_wav = root / "prompt.wav"
-            prompt_wav.write_bytes(_make_wav_bytes(sample_rate=24000, channels=1, frames=24))
-            with _CosyVoiceMockServer(audio_bytes) as server:
-                client = create_tts_client(
-                    TtsClientConfig(
-                        provider="cosyvoice_api",
-                        url=server.base_url,
-                        model_version="CosyVoice-test",
-                        default_voice_id="voice0",
-                        max_queue_size=1,
-                        timeout_s=5,
-                        warmup_interval_s=0,
-                        voices={
-                            "voice0": CosyVoicePreset(
-                                voice_id="voice0",
-                                prompt_text="You are a helpful assistant.<|endofprompt|>参考文本",
-                                prompt_wav_path=str(prompt_wav),
-                            )
-                        },
-                    )
-                )
-                result = asyncio.run(client.synthesize(TtsRequest(text="你好，测试。", trace_id="cosyvoice-test")))
-                asyncio.run(client.close())
-
-        self.assertEqual(result.audio.bytes_data, audio_bytes)
-        self.assertEqual(result.audio.format, "wav")
-        self.assertEqual(result.provider_info.provider, "cosyvoice_api")
-        self.assertEqual(result.provider_info.model, "CosyVoice-test")
-        self.assertEqual(result.provider_info.voice_id, "voice0")
-        self.assertEqual(result.provider_info.raw["server_elapsed_ms"], "21")
-        self.assertEqual(server.paths, ["/v1/audio/speech"])
-        self.assertIn('name="text"', server.bodies[0])
-        self.assertIn("你好，测试。", server.bodies[0])
-
     def test_factory_rejects_unsupported_provider(self) -> None:
         with self.assertRaises(TtsInputError):
             create_tts_client(TtsClientConfig(provider="voxcpm_local"))
+
+    def test_factory_rejects_removed_cosyvoice_provider(self) -> None:
+        with self.assertRaises(TtsInputError):
+            create_tts_client(TtsClientConfig(provider="cosyvoice_api"))
 
     def test_tts_request_validation_rejects_tts_specific_invalid_inputs(self) -> None:
         client = create_tts_client(
@@ -794,53 +759,6 @@ class _GptSovitsMockServer:
             def do_GET(self) -> None:
                 owner.paths.append(self.path)
                 self.send_error(404)
-
-            def log_message(self, _format: str, *_args: object) -> None:
-                return
-
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._thread = __import__("threading").Thread(target=self._server.serve_forever, daemon=True)
-        self._thread.start()
-        return self
-
-    def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
-        assert self._server is not None
-        self._server.shutdown()
-        self._server.server_close()
-
-
-class _CosyVoiceMockServer:
-    def __init__(self, audio_bytes: bytes) -> None:
-        self.audio_bytes = audio_bytes
-        self.paths: list[str] = []
-        self.bodies: list[str] = []
-        self._server: ThreadingHTTPServer | None = None
-
-    @property
-    def base_url(self) -> str:
-        assert self._server is not None
-        host, port = self._server.server_address
-        return f"http://{host}:{port}"
-
-    def __enter__(self) -> "_CosyVoiceMockServer":
-        owner = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                owner.paths.append(self.path)
-                length = int(self.headers.get("Content-Length", "0"))
-                body = self.rfile.read(length)
-                owner.bodies.append(body.decode("utf-8", errors="ignore"))
-                if self.path != "/v1/audio/speech":
-                    self.send_error(404)
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", "audio/wav")
-                self.send_header("X-Elapsed-Ms", "21")
-                self.send_header("X-Sample-Rate", "24000")
-                self.send_header("Content-Length", str(len(owner.audio_bytes)))
-                self.end_headers()
-                self.wfile.write(owner.audio_bytes)
 
             def log_message(self, _format: str, *_args: object) -> None:
                 return

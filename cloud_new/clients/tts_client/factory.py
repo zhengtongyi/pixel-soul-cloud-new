@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Union
 
 from .base import TtsClient
-from .client_cosyvoice_api import CosyVoiceApiTtsClient, CosyVoiceApiTtsConfig, CosyVoicePreset
 from .client_gpt_sovits_api import (
     GptSovitsApiTtsClient,
     GptSovitsApiTtsConfig,
@@ -14,7 +13,7 @@ from .client_gpt_sovits_api import (
 from .client_voxcpm2 import VoxCpm2TtsClient, VoxCpm2TtsConfig, VoxCpm2VoicePreset
 from .errors import TTS_UNSUPPORTED_PROVIDER, TtsInputError
 
-TtsVoicePreset = Union[CosyVoicePreset, GptSovitsVoicePreset, VoxCpm2VoicePreset]
+TtsVoicePreset = Union[GptSovitsVoicePreset, VoxCpm2VoicePreset]
 
 
 @dataclass(frozen=True)
@@ -95,25 +94,6 @@ def create_tts_client(config: TtsClientConfig | None = None) -> TtsClient:
                 sample_steps=config.sample_steps if config.sample_steps is not None else default_config.sample_steps,
                 if_sr=config.if_sr if config.if_sr is not None else default_config.if_sr,
                 default_format=config.default_format or default_config.default_format,
-                max_text_chars=config.max_text_chars if config.max_text_chars is not None else default_config.max_text_chars,
-                max_queue_size=config.max_queue_size if config.max_queue_size is not None else default_config.max_queue_size,
-                timeout_s=config.timeout_s if config.timeout_s is not None else default_config.timeout_s,
-                warmup_interval_s=config.warmup_interval_s if config.warmup_interval_s is not None else default_config.warmup_interval_s,
-                voices=default_config.voices,
-            )
-        )
-    if provider in {"cosyvoice_api", "cosyvoice-api", "cosyvoice"}:
-        default_config = CosyVoiceApiTtsConfig(
-            base_url=config.url or CosyVoiceApiTtsConfig.base_url,
-            default_voice_id=config.default_voice_id,
-            voices={key: value for key, value in config.voices.items() if isinstance(value, CosyVoicePreset)},
-        )
-        return CosyVoiceApiTtsClient(
-            CosyVoiceApiTtsConfig(
-                base_url=config.url or default_config.base_url,
-                default_voice_id=config.default_voice_id or default_config.default_voice_id,
-                default_format=config.default_format or default_config.default_format,
-                model=config.model_version or default_config.model,
                 max_text_chars=config.max_text_chars if config.max_text_chars is not None else default_config.max_text_chars,
                 max_queue_size=config.max_queue_size if config.max_queue_size is not None else default_config.max_queue_size,
                 timeout_s=config.timeout_s if config.timeout_s is not None else default_config.timeout_s,

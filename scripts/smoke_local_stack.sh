@@ -53,6 +53,19 @@ def health(name: str, port: str) -> None:
     log(f"{name} health ok: {url}")
 
 
+def tcp_ready(name: str, port: str) -> None:
+    import socket
+
+    sock = socket.socket()
+    sock.settimeout(2.0)
+    try:
+        if sock.connect_ex(("127.0.0.1", int(port))) != 0:
+            raise AssertionError(f"{name} tcp port is not ready: {port}")
+    finally:
+        sock.close()
+    log(f"{name} tcp ok: 127.0.0.1:{port}")
+
+
 def wav_metadata(path: Path) -> tuple[AsrAudioMetadata, dict[str, object]]:
     with wave.open(str(path), "rb") as wav:
         sample_rate = wav.getframerate()
@@ -218,7 +231,7 @@ async def main() -> None:
     if not audio_path.is_file():
         raise AssertionError(f"smoke wav not found: {audio_path}")
     health("asr", os.environ["PIXEL_SOUL_ASR_PORT"])
-    health("tts", os.environ["PIXEL_SOUL_TTS_PORT"])
+    tcp_ready("tts", os.environ["PIXEL_SOUL_TTS_PORT"])
     await smoke_asr(audio_path)
     await smoke_tts()
     await smoke_gateway(audio_path)

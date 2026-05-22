@@ -1,22 +1,6 @@
 {
-  "default_provider": "cosyvoice_api",
+  "default_provider": "gpt_sovits_api",
   "providers": {
-    "cosyvoice_api": {
-      "url": "http://127.0.0.1:50000",
-      "model_version": "Fun-CosyVoice3-0.5B-2512",
-      "default_voice_id": "default",
-      "default_format": "wav",
-      "max_text_chars": 120,
-      "max_queue_size": 1,
-      "timeout_s": 240,
-      "warmup_interval_s": 10,
-      "voices": {
-        "default": {
-          "prompt_wav_path": "voice/voice0_template.wav",
-          "prompt_text": "You are a helpful assistant.<|endofprompt|>希望你以后能够做的比我还好呦。"
-        }
-      }
-    },
     "gpt_sovits_api": {
       "url": "http://127.0.0.1:9880/",
       "gpt_path": "GPT_SoVITS/pretrained_models/s1v3.ckpt",

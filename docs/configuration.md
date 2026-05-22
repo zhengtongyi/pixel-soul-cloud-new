@@ -2,7 +2,7 @@
 
 Pixel Soul Cloud 的配置分为 gateway 服务配置、provider 配置和测试/smoke 配置。
 
-默认本地 stack 是 Qwen3-ASR + CosyVoice + gateway，主路径是无 Docker 本地运行。Docker Compose 只作为可选 gateway 容器路径。
+默认本地 stack 是 Qwen3-ASR + GPT-SoVITS + gateway，主路径是无 Docker 本地运行。Docker Compose 只作为可选 gateway 容器路径。
 
 本地 stack 的目录、端口和 provider 安装变量见 [本地一键 Stack](local-stack.md)。
 
@@ -75,7 +75,7 @@ deploy/local/config/agent_client.config.json
 deploy/local/config/tts_client.config.json
 ```
 
-这些文件由本地环境生成，默认不提交。ASR / TTS 指向本机 Qwen3-ASR 和 CosyVoice provider；Agent 默认使用 `mock`，需要真实 Hermes / OpenAI-compatible Agent 时可设置：
+这些文件由本地环境生成，默认不提交。ASR / TTS 指向本机 Qwen3-ASR 和 GPT-SoVITS provider；Agent 默认使用 `mock`，需要真实 Hermes / OpenAI-compatible Agent 时可设置：
 
 ```bash
 export PIXEL_SOUL_LOCAL_AGENT_PROVIDER=openai_chat
@@ -91,18 +91,14 @@ export AGENT_MODEL=deepseek-v4-flash
 |---|---|
 | `PIXEL_SOUL_AI_HOME` | provider runtime 根目录。 |
 | `ASR_HOME` | ASR server runtime 目录。 |
-| `TTS_HOME` | TTS server runtime 目录。 |
 | `PIXEL_SOUL_ASR_PORT` | Qwen3-ASR wrapper 端口。 |
 | `PIXEL_SOUL_ASR_STREAMING` | 设置为 `1` 时，本地 stack 启动 streaming ASR wrapper，并让 gateway 的设备 streaming 协议接入该 wrapper。 |
 | `PIXEL_SOUL_ASR_WRAPPER_MODULE` | 显式覆盖 ASR uvicorn app module。 |
-| `PIXEL_SOUL_TTS_PORT` | CosyVoice wrapper 端口。 |
+| `PIXEL_SOUL_TTS_PORT` | GPT-SoVITS API 端口，默认 `9880`。 |
 | `PIXEL_SOUL_GATEWAY_PORT` | gateway WebSocket 端口。 |
 | `QWEN3_REPO` | 显式指定 Qwen3-ASR 仓库目录。 |
-| `COSYVOICE_REPO` | 显式指定 CosyVoice 仓库目录。 |
 | `ASR_VENV` | 显式指定 ASR venv。 |
-| `TTS_VENV` | 显式指定 TTS venv。 |
 | `QWEN3_MODEL_DIR` | 显式指定 ASR 模型目录。 |
-| `COSYVOICE_MODEL_DIR` | 显式指定 TTS 模型目录。 |
 | `PIP_INDEX_URL` | pip 安装源。 |
 
 ## 音频配置边界

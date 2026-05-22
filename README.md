@@ -9,8 +9,8 @@
 - 已实现设备 WebSocket session / turn 协议。
 - 已实现 `DeviceSession`、`VoicePipeline`、ASR / Agent / TTS client 分层。
 - 已覆盖多轮对话、打断、主动退出、超时退出、迟到 chunk 丢弃和 busy 恢复等核心场景。
-- 真实 provider 可对接 Qwen3-ASR、Hermes / OpenAI-compatible Agent、CosyVoice、GPT-SoVITS 和 VoxCPM2。
-- 无 Docker 本地 stack 是默认主路径：Qwen3-ASR server + CosyVoice server + gateway。
+- 真实 provider 可对接 Qwen3-ASR、Hermes / OpenAI-compatible Agent、GPT-SoVITS 和 VoxCPM2。
+- 无 Docker 本地 stack 是默认主路径：Qwen3-ASR server + GPT-SoVITS API + gateway。
 - Docker Compose 保留为可选 gateway-only 路径。
 
 本仓库不包含模型权重。默认一键脚本会把 provider 源码、venv、模型、日志和生成配置放在本地运行目录，不提交到 git。
@@ -43,9 +43,9 @@ Linux / WSL 主路径：
 默认服务地址：
 
 ```text
-Qwen3-ASR  http://127.0.0.1:8001
-CosyVoice  http://127.0.0.1:50000
-gateway    ws://0.0.0.0:8765
+Qwen3-ASR   http://127.0.0.1:8001
+GPT-SoVITS  http://127.0.0.1:9880
+gateway     ws://0.0.0.0:8765
 ```
 
 Docker Compose（可选）：
@@ -57,7 +57,7 @@ docker compose up -d
 docker compose logs -f pixel-soul-cloud
 ```
 
-Compose 只启动 gateway，默认通过 `host.docker.internal` 访问宿主机 provider，不会自动启动 Qwen3-ASR、CosyVoice、GPT-SoVITS 或其他模型服务。
+Compose 只启动 gateway，默认通过 `host.docker.internal` 访问宿主机 provider，不会自动启动 Qwen3-ASR、GPT-SoVITS 或其他模型服务。
 
 ## 文档
 

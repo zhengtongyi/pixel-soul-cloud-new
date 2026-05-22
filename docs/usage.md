@@ -6,11 +6,11 @@
 
 - Python 3.11 或兼容运行环境。
 - 安装 [requirements.txt](../requirements.txt) 中的核心依赖。
-- 主路径：本地无 Docker stack，默认包含 Qwen3-ASR + CosyVoice + gateway。
+- 主路径：本地无 Docker stack，默认包含 Qwen3-ASR + GPT-SoVITS + gateway。
 - 可选：外部 ASR / Agent / TTS provider 服务。
 - 可选：ESP32-S3 设备或 WebSocket 客户端。
 
-核心 gateway 依赖主要是 `websockets`。本地 Qwen3-ASR 和 CosyVoice 是默认 stack provider；GPT-SoVITS 是可选 TTS provider。
+核心 gateway 依赖主要是 `websockets`。本地 Qwen3-ASR 和 GPT-SoVITS 是默认 stack provider。
 
 ## 一键运行
 
@@ -20,7 +20,7 @@
 ./scripts/run_local_stack.sh
 ```
 
-该脚本会安装 gateway 依赖、准备 Qwen3-ASR / CosyVoice 独立虚拟环境、下载或复用模型、生成本地 provider config、启动三进程 stack，并执行 smoke。模型和 venv 默认放在 `$PIXEL_SOUL_AI_HOME`，未设置时为 `/root/ai/servers`。
+该脚本会安装 gateway 依赖、准备 Qwen3-ASR 独立虚拟环境、下载或复用 ASR 模型、生成本地 provider config、检查 GPT-SoVITS API、启动 gateway，并执行 smoke。模型和 venv 默认放在 `$PIXEL_SOUL_AI_HOME`，未设置时为 `/root/ai/servers`。
 
 分步运行：
 
@@ -68,7 +68,7 @@ Linux / WSL：
 
 ```text
 Qwen3-ASR  http://127.0.0.1:8001
-CosyVoice  http://127.0.0.1:50000
+GPT-SoVITS http://127.0.0.1:9880
 gateway    ws://0.0.0.0:8765
 ```
 
@@ -107,7 +107,7 @@ docker compose up -d
 docker compose logs -f pixel-soul-cloud
 ```
 
-Docker Compose 只启动 gateway。默认 Docker 配置通过 `host.docker.internal` 访问宿主机上的 ASR / Agent / TTS provider；不会自动启动 Qwen3-ASR、CosyVoice、GPT-SoVITS 或其他外部模型服务。
+Docker Compose 只启动 gateway。默认 Docker 配置通过 `host.docker.internal` 访问宿主机上的 ASR / Agent / TTS provider；不会自动启动 Qwen3-ASR、GPT-SoVITS 或其他外部模型服务。
 
 ## 最小交互流程
 

@@ -1,6 +1,6 @@
 # 部署说明
 
-Pixel Soul Cloud 的部署对象是 WebSocket gateway。无 Docker 本地 stack 是主路径；默认 stack 会拉起 Qwen3-ASR server、CosyVoice server 和 gateway。Docker Compose 保留为可选 gateway-only 路径。
+Pixel Soul Cloud 的部署对象是 WebSocket gateway。无 Docker 本地 stack 是主路径；默认路径使用 Qwen3-ASR server、GPT-SoVITS API 和 gateway。Docker Compose 保留为可选 gateway-only 路径。
 
 ## 部署拓扑
 
@@ -13,7 +13,7 @@ ESP32-S3 Device
       -> TTS provider
 ```
 
-gateway 负责设备协议和 AI 编排；provider server 仍是独立进程。默认本地 stack 是 Qwen3-ASR + CosyVoice + gateway，三者通过 HTTP / WebSocket 连接。
+gateway 负责设备协议和 AI 编排；provider server 仍是独立进程。默认本地 stack 是 Qwen3-ASR + GPT-SoVITS + gateway，三者通过 HTTP / WebSocket 连接。
 
 ## 本地无 Docker 部署
 
@@ -38,18 +38,18 @@ gateway 负责设备协议和 AI 编排；provider server 仍是独立进程。�
 ./scripts/stop_local_stack.sh
 ```
 
-`bootstrap_local_stack.sh` 会准备 gateway `.venv`、Qwen3-ASR venv、CosyVoice venv，下载或复用 ModelScope 模型，并生成 `deploy/local/config/` 下的本地 provider config。Agent 默认使用 `mock`，用于无外部 Agent server 的本地 smoke；需要 Hermes / OpenAI-compatible Agent 时，可设置 `PIXEL_SOUL_LOCAL_AGENT_PROVIDER=openai_chat` 后重新执行 bootstrap。
+`bootstrap_local_stack.sh` 会准备 gateway `.venv`、Qwen3-ASR venv，下载或复用 ModelScope ASR 模型，并生成 `deploy/local/config/` 下的本地 provider config。Agent 默认使用 `mock`，用于无外部 Agent server 的本地 smoke；需要 Hermes / OpenAI-compatible Agent 时，可设置 `PIXEL_SOUL_LOCAL_AGENT_PROVIDER=openai_chat` 后重新执行 bootstrap。
 
 `start_local_stack.sh` 会按 ASR -> TTS -> gateway 顺序启动服务。ASR / TTS wrapper 在启动期加载模型，`/health` 返回 `ok=true` 表示模型已加载。`smoke_local_stack.sh` 会验证 ASR、TTS 和 gateway WebSocket 主路径。
 
-CosyVoice 采用官方子模块方式加载 `Matcha-TTS`：bootstrap 会执行 `git submodule update --init --recursive`，启动时会把 `<CosyVoice>/third_party/Matcha-TTS` 加入 `PYTHONPATH`。不对 CosyVoice 仓库根目录执行 `pip install -e`。
+TTS 默认指向已经启动的 GPT-SoVITS API，地址由 `PIXEL_SOUL_TTS_PORT` 控制，默认 `9880`。可使用 `cloud_new/scripts/start_gpt_sovits_api.sh` 启动当前开发环境中的 GPT-SoVITS `api.py`。
 
 本地 stack 默认端口：
 
 | 服务 | 默认地址 |
 |---|---|
 | Qwen3-ASR | `http://127.0.0.1:8001` |
-| CosyVoice | `http://127.0.0.1:50000` |
+| GPT-SoVITS | `http://127.0.0.1:9880` |
 | gateway | `ws://0.0.0.0:8765` |
 
 更多目录、环境变量和 smoke 细节见 [本地一键 Stack](local-stack.md)。
@@ -84,7 +84,7 @@ Compose 服务：
 |---|---|
 | ASR | 宿主机 Qwen3-ASR server |
 | Agent | 宿主机 Hermes / OpenAI-compatible gateway |
-| TTS | 宿主机 CosyVoice 或其他 TTS server |
+| TTS | 宿主机 GPT-SoVITS 或其他 TTS server |
 
 如果 provider 运行在其他机器或容器网络中，需要修改对应 config 的 endpoint。
 

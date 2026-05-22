@@ -40,15 +40,6 @@ clone_repo() {
   git clone --recursive "$url" "$dst"
 }
 
-require_cosyvoice_matcha() {
-  local matcha_dir="$COSYVOICE_REPO/third_party/Matcha-TTS/matcha"
-  git -C "$COSYVOICE_REPO" submodule update --init --recursive
-  if [[ ! -d "$matcha_dir" ]]; then
-    log "CosyVoice Matcha-TTS submodule is missing: $matcha_dir"
-    exit 1
-  fi
-}
-
 download_model() {
   local venv="$1"
   local model_id="$2"
@@ -90,20 +81,30 @@ write_configs() {
 JSON
   cat > "$CONFIG_DIR/tts_client.config.json" <<JSON
 {
-  "default_provider": "cosyvoice_api",
+  "default_provider": "gpt_sovits_api",
   "providers": {
-    "cosyvoice_api": {
-      "url": "http://127.0.0.1:${TTS_PORT}",
-      "model_version": "Fun-CosyVoice3-0.5B-2512",
-      "default_voice_id": "default",
+    "gpt_sovits_api": {
+      "url": "http://127.0.0.1:${TTS_PORT}/",
+      "gpt_path": "GPT_SoVITS/pretrained_models/s1v3.ckpt",
+      "sovits_path": "GPT_SoVITS/pretrained_models/v2Pro/s2Gv2ProPlus.pth",
+      "model_version": "v2ProPlus",
+      "default_voice_id": "voice0_template",
+      "default_text_language": "zh",
+      "top_k": 15,
+      "top_p": 1.0,
+      "temperature": 1.0,
+      "speed": 1.0,
+      "cut_punc": "",
+      "sample_steps": 32,
+      "if_sr": false,
       "default_format": "wav",
       "max_text_chars": 120,
       "max_queue_size": 1,
       "timeout_s": 240,
       "warmup_interval_s": 10,
       "voices": {
-        "default": {
-          "prompt_wav_path": "../../../cloud_new/clients/tts_client/voice/voice0_template.wav",
+        "voice0_template": {
+          "refer_wav_path": "../../../cloud_new/clients/tts_client/voice/voice0_template.wav",
           "prompt_text_path": "../../../cloud_new/clients/tts_client/voice/voice0_template.txt"
         }
       }
@@ -153,17 +154,6 @@ if [[ "${PIXEL_SOUL_ASR_STREAMING:-0}" == "1" ]]; then
   pip_install "$ASR_VENV" "vllm==0.14.0"
 fi
 download_model "$ASR_VENV" "$QWEN3_MODEL_ID" "$QWEN3_MODEL_DIR"
-
-clone_repo "$COSYVOICE_REPO_URL" "$COSYVOICE_REPO"
-require_cosyvoice_matcha
-create_venv "$TTS_VENV"
-if [[ -f "$COSYVOICE_REPO/requirements.txt" ]]; then
-  pip_install "$TTS_VENV" -r "$COSYVOICE_REPO/requirements.txt"
-else
-  pip_install "$TTS_VENV" fastapi "uvicorn[standard]" modelscope torch torchaudio
-fi
-pip_install "$TTS_VENV" python-multipart
-download_model "$TTS_VENV" "$COSYVOICE_MODEL_ID" "$COSYVOICE_MODEL_DIR"
 
 write_configs
 log "bootstrap done"

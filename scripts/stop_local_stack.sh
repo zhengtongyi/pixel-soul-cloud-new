@@ -7,5 +7,7 @@ source "$ROOT_DIR/deploy/local/bin/common.sh"
 
 # 反向停止，避免 gateway 继续向 provider 发请求。
 stop_recorded_service gateway
-stop_recorded_service tts
+if ! GPT_SOVITS_PORT="$TTS_PORT" bash "$ROOT_DIR/cloud_new/scripts/stop_gpt_sovits_api.sh"; then
+  log "GPT-SoVITS stop failed; continue stopping local stack services"
+fi
 stop_recorded_service asr

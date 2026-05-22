@@ -83,6 +83,28 @@ python -m unittest discover -s cloud_new/tests/audio
 
 不要提交真实音频、模型权重、API key、cookie、token 或私有日志。
 
+### TTS streaming provider probe
+
+TTS streaming 能力验证使用独立 probe，不走当前 `TtsClient.synthesize()` 接口，因为 `TtsClient` 现阶段仍是整段音频输出。
+
+GPT-SoVITS `api_v2.py` 示例：
+
+```bash
+PYTHONPATH=. python -m cloud_new.tests.tts_client.tts_streaming_provider_smoke \
+  --provider gpt-sovits-v2 \
+  --endpoint http://127.0.0.1:9881/tts \
+  --prompt-wav cloud_new/clients/tts_client/voice/voice0_template.wav \
+  --prompt-text '你好，小智，咋们明天去哪里玩啊'
+```
+
+记录输出在：
+
+```text
+cloud_new/tests/record/v0.6/tts_streaming_provider/
+```
+
+该目录已被 `.gitignore` 忽略。结论判断时要区分 HTTP `StreamingResponse` 和模型级流式：只有首个有效音频 chunk 明显早于整段完成，才算具备后续接入价值。
+
 ## 场景记录
 
 场景记录统一位于：
