@@ -1,84 +1,79 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import unittest
-import wave
 from collections.abc import AsyncIterator, Callable
 
 from cloud_new.app import create_gateway
+from cloud_new.app.device_session import StreamingAsrEvent, StreamingAsrMetadata
 from cloud_new.clients.agent_client import AgentRequest, AgentResult, AgentStreamEvent
 from cloud_new.clients.asr_client import AsrProviderInfo, AsrRequest, AsrResult, AsrTiming
 from cloud_new.clients.tts_client import TtsAudioRef, TtsProviderInfo, TtsRequest, TtsResult, TtsTiming
 from cloud_new.pipeline import derive_agent_session_key
 
 
-SESSION_ID = "sess_app_1"
-TURN_ID = "turn_app_1"
+CLIENT_ID = "device_aabbccddeeff"
 
 
 class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_cold_start_warmup_sends_wake_greeting_reply_text_and_pcm(self) -> None:
+    async def test_wake_start_does_not_emit_output_or_call_providers(self) -> None:
         asr = FakeAsrClient(transcript="unused")
         agent = FakeAgentClient(deltas=["你好设备。"])
         tts = FakeTtsClient()
-        ws = FakeGatewayWebSocket([connect_payload()])
+        ws = FakeGatewayWebSocket([session_start_payload()])
         gateway = create_gateway(asr_client=asr, agent_client=agent, tts_client=tts)
 
         running = asyncio.create_task(gateway.handle_device_ws(ws))
-        await wait_until(lambda: json_types(ws) == ["connect_ack"])
+        session_id = await wait_for_session_start_ack(ws)
 
-        ws.push_json(hello_payload(cold_start_warmup=True, trace_id="wake"))
-        await wait_until(lambda: any(payload.get("event") == "reply_text" for payload in ws.sent_json))
+        ws.push_json({"type": "wake_start", "session_id": session_id, "trace_id": "wake", "cold_start_warmup": True})
+        await asyncio.sleep(0.05)
 
-        reply_texts = [payload for payload in ws.sent_json if payload.get("event") == "reply_text"]
-        self.assertEqual(len(reply_texts), 1)
-        self.assertEqual(reply_texts[0]["data"]["kind"], "wake_greeting")
-        self.assertEqual(reply_texts[0]["data"]["text"], "你好设备。")
-        await wait_until(lambda: len(ws.sent_binary) == 1)
-        self.assertEqual(tts.requests[0].text, "你好设备。")
+        self.assertEqual(json_types(ws), ["session_start_ack"])
+        self.assertEqual(agent.stream_requests, [])
+        self.assertEqual(tts.requests, [])
         self.assertEqual(asr.requests, [])
         self.assertNotIn("agent_session_key", repr(ws.sent_json))
-        self.assertEqual(len(ws.sent_binary), 1)
+        self.assertEqual(ws.sent_binary, [])
 
-        ws.push_json({"type": "end", "session_id": SESSION_ID, "trace_id": "bye"})
+        ws.push_json({"type": "session_close", "session_id": session_id, "trace_id": "bye", "reason": "client_request"})
         await running
         self.assertTrue(ws.closed)
 
     async def test_gateway_device_session_pipeline_audio_turn(self) -> None:
         asr = FakeAsrClient(transcript="你好")
         agent = FakeAgentClient(deltas=["收到，马上来。"])
-        tts = FakeTtsClient()
-        ws = FakeGatewayWebSocket([connect_payload(output_sample_rate=24000)])
-        gateway = create_gateway(asr_client=asr, agent_client=agent, tts_client=tts)
+        tts = FakeTtsClient(sample_rate=24000)
+        ws = FakeGatewayWebSocket([session_start_payload(output_sample_rate=24000)])
+        gateway = create_gateway(
+            asr_client=asr,
+            agent_client=agent,
+            tts_client=tts,
+            streaming_asr_factory=FakeStreamingAsrFactory(["你好"]),
+        )
 
         running = asyncio.create_task(gateway.handle_device_ws(ws))
-        await wait_until(lambda: json_types(ws) == ["connect_ack"])
+        session_id = await wait_for_session_start_ack(ws)
+        agent_session_key = derive_agent_session_key(CLIENT_ID, str(session_id))
 
-        ws.push_json(hello_payload(cold_start_warmup=False, trace_id="hello"))
-        await wait_until(lambda: json_types(ws) == ["connect_ack", "event", "hello_ack"])
-        session_id = ws.sent_json[1]["session_id"]
-        agent_session_key = derive_agent_session_key("device_aabbccddeeff", str(session_id))
-
-        ws.push_json(audio_metadata(trace_id="turn", actual_bytes=4))
         ws.push_binary(b"\x01\x00\x02\x00")
-        await wait_until(lambda: any(payload.get("event") == "turn_done" for payload in ws.sent_json))
+        await wait_until(lambda: any(payload.get("type") == "turn_done" for payload in ws.sent_json), timeout_s=2.0)
 
-        self.assertEqual(asr.requests[0].audio_bytes, b"\x01\x00\x02\x00")
+        self.assertEqual(asr.requests, [])
         self.assertEqual(agent.stream_requests[0].user_text, "你好")
         self.assertEqual([request.text for request in tts.requests], ["收到，马上来。"])
-        reply_texts = [payload for payload in ws.sent_json if payload.get("event") == "reply_text"]
-        self.assertEqual([payload["data"]["text"] for payload in reply_texts], [tts.requests[0].text])
-        self.assertEqual(reply_texts[0]["data"]["kind"], "reply")
-        self.assertEqual(reply_texts[0]["session_id"], SESSION_ID)
-        self.assertEqual(reply_texts[0]["turn_id"], TURN_ID)
-        self.assertEqual(ws.sent_json[0]["output_audio_config"]["sample_rate"], 24000)
-        self.assertEqual(ws.sent_json[-1]["event"], "turn_done")
+        turn_new = next(payload for payload in ws.sent_json if payload.get("type") == "turn_new")
+        reply_texts = [payload for payload in ws.sent_json if payload.get("type") == "output_text"]
+        self.assertEqual([payload["text"] for payload in reply_texts], [tts.requests[0].text])
+        self.assertEqual(reply_texts[0]["session_id"], session_id)
+        self.assertEqual(reply_texts[0]["turn_id"], turn_new["turn_id"])
+        self.assertEqual(ws.sent_json[0]["output_media_config"]["sample_rate"], 24000)
+        self.assertEqual(ws.sent_json[-1]["type"], "turn_done")
         self.assertEqual(ws.sent_binary and len(ws.sent_binary[0]) > 0, True)
         self.assertNotIn("agent_session_key", repr(ws.sent_json))
         self.assertNotIn(agent_session_key, repr(ws.sent_json))
 
-        ws.push_json({"type": "end", "session_id": SESSION_ID, "trace_id": "bye"})
+        ws.push_json({"type": "session_close", "session_id": session_id, "trace_id": "bye", "reason": "client_request"})
         await running
         self.assertTrue(ws.closed)
         self.assertEqual(gateway.sessions, {})
@@ -87,49 +82,57 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         asr = FakeAsrClient(transcript="stop")
         agent = FakeAgentClient(deltas=["unused"])
         tts = FakeTtsClient()
-        ws = FakeGatewayWebSocket([connect_payload()])
-        gateway = create_gateway(asr_client=asr, agent_client=agent, tts_client=tts)
+        ws = FakeGatewayWebSocket([session_start_payload()])
+        gateway = create_gateway(
+            asr_client=asr,
+            agent_client=agent,
+            tts_client=tts,
+            streaming_asr_factory=FakeStreamingAsrFactory(["stop"]),
+        )
 
         running = asyncio.create_task(gateway.handle_device_ws(ws))
-        await wait_until(lambda: json_types(ws) == ["connect_ack"])
-        ws.push_json(hello_payload(cold_start_warmup=False))
-        await wait_until(lambda: len(ws.sent_json) >= 3)
+        session_id = await wait_for_session_start_ack(ws)
 
-        ws.push_json(audio_metadata())
         ws.push_binary(b"\x00\x00")
-        await wait_until(lambda: any(payload.get("event") == "device_control" for payload in ws.sent_json))
+        await wait_until(lambda: any(payload.get("type") == "turn_done" for payload in ws.sent_json))
 
         self.assertEqual(agent.stream_requests, [])
         self.assertEqual(tts.requests, [])
         self.assertEqual(ws.sent_binary, [])
+        self.assertFalse(any(payload.get("event") == "device_control" for payload in ws.sent_json))
 
-        ws.push_json({"type": "end", "session_id": SESSION_ID})
+        ws.push_json({"type": "session_close", "session_id": session_id, "reason": "client_request"})
         await running
 
-    async def test_second_audio_returns_busy_while_voice_worker_running(self) -> None:
+    async def test_wake_start_returns_server_busy_while_voice_worker_running(self) -> None:
         asr = FakeAsrClient(transcript="你好")
         agent = FakeAgentClient(deltas=["收到，马上来。"])
         tts = BlockingTtsClient()
-        ws = FakeGatewayWebSocket([connect_payload()])
-        gateway = create_gateway(asr_client=asr, agent_client=agent, tts_client=tts)
+        ws = FakeGatewayWebSocket([session_start_payload()])
+        gateway = create_gateway(
+            asr_client=asr,
+            agent_client=agent,
+            tts_client=tts,
+            streaming_asr_factory=FakeStreamingAsrFactory(["你好"]),
+        )
 
         running = asyncio.create_task(gateway.handle_device_ws(ws))
-        await wait_until(lambda: json_types(ws) == ["connect_ack"])
-        ws.push_json(hello_payload(cold_start_warmup=False))
-        await wait_until(lambda: len(ws.sent_json) >= 3)
+        session_id = await wait_for_session_start_ack(ws)
 
-        ws.push_json(audio_metadata(trace_id="first"))
         ws.push_binary(b"\x00\x00")
         await wait_until(lambda: tts.started.is_set())
 
-        ws.push_json(audio_metadata(trace_id="second", turn_id="turn_app_2"))
-        ws.push_binary(b"\x00\x00")
-        await wait_until(lambda: "voice_pipeline_busy" in error_codes(ws))
+        ws.push_json({"type": "wake_start", "session_id": session_id, "trace_id": "second", "cold_start_warmup": True})
+        await wait_until(lambda: "server_busy" in error_codes(ws))
 
-        self.assertEqual(len(asr.requests), 1)
+        error = next(payload for payload in ws.sent_json if payload.get("code") == "server_busy")
+        self.assertTrue(error["retryable"])
+        self.assertEqual(error["scope"], "session")
+        self.assertEqual(len(asr.requests), 0)
         self.assertEqual(len(agent.stream_requests), 1)
+        self.assertFalse(ws.closed)
 
-        ws.push_json({"type": "end", "session_id": SESSION_ID, "trace_id": "bye"})
+        ws.push_json({"type": "session_close", "session_id": session_id, "trace_id": "bye", "reason": "client_request"})
         await running
         self.assertTrue(tts.cancelled)
 
@@ -138,26 +141,24 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         asr = FakeAsrClient(transcript="unused")
         agent = FakeAgentClient(deltas=["unused"])
         tts = FakeTtsClient()
-        ws = FakeGatewayWebSocket([connect_payload()])
+        ws = FakeGatewayWebSocket([session_start_payload()])
         gateway = create_gateway(asr_client=asr, agent_client=agent, tts_client=tts, idle_timeout_s=0.01)
 
         await gateway.handle_device_ws(ws)
 
-        self.assertIn("idle_timeout", disconnect_reasons(ws))
+        self.assertIn("input_audio_idle_timeout", session_close_reasons(ws))
         self.assertTrue(ws.closed)
         self.assertEqual(gateway.sessions, {})
 
-    async def test_disconnect_after_hello_cleans_gateway_session(self) -> None:
+    async def test_disconnect_after_session_start_cleans_gateway_session(self) -> None:
         asr = FakeAsrClient(transcript="unused")
         agent = FakeAgentClient(deltas=["unused"])
         tts = FakeTtsClient()
-        ws = FakeGatewayWebSocket([connect_payload()])
+        ws = FakeGatewayWebSocket([session_start_payload()])
         gateway = create_gateway(asr_client=asr, agent_client=agent, tts_client=tts)
 
         running = asyncio.create_task(gateway.handle_device_ws(ws))
-        await wait_until(lambda: json_types(ws) == ["connect_ack"])
-        ws.push_json(hello_payload(cold_start_warmup=False, trace_id="hello"))
-        await wait_until(lambda: any(payload.get("event") == "session_started" for payload in ws.sent_json))
+        await wait_for_session_start_ack(ws)
 
         await ws.close()
         await running
@@ -250,12 +251,13 @@ class FakeAgentClient:
 
 
 class FakeTtsClient:
-    def __init__(self) -> None:
+    def __init__(self, *, sample_rate: int = 16000) -> None:
+        self.sample_rate = sample_rate
         self.requests: list[TtsRequest] = []
 
     async def synthesize(self, request: TtsRequest) -> TtsResult:
         self.requests.append(request)
-        return tts_result()
+        return tts_result(sample_rate=self.sample_rate)
 
     async def stream_synthesize(self, request: TtsRequest) -> AsyncIterator[TtsAudioRef]:
         result = await self.synthesize(request)
@@ -286,17 +288,52 @@ class BlockingTtsClient(FakeTtsClient):
         yield result.audio
 
 
-def connect_payload(*, output_sample_rate: int = 16000) -> dict[str, object]:
+class FakeStreamingAsrFactory:
+    def __init__(self, transcripts: list[str]) -> None:
+        self.transcripts = transcripts
+        self.created: list[FakeStreamingAsrSession] = []
+
+    def __call__(self, metadata: StreamingAsrMetadata) -> "FakeStreamingAsrSession":
+        index = len(self.created)
+        transcript = self.transcripts[min(index, len(self.transcripts) - 1)]
+        session = FakeStreamingAsrSession(transcript=transcript)
+        self.created.append(session)
+        return session
+
+
+class FakeStreamingAsrSession:
+    def __init__(self, *, transcript: str) -> None:
+        self.transcript = transcript
+        self.audio: list[bytes] = []
+        self.closed = False
+
+    async def accept_audio(self, pcm: bytes) -> list[StreamingAsrEvent]:
+        self.audio.append(pcm)
+        if len(self.audio) == 1:
+            return [StreamingAsrEvent(event_type="final", text=self.transcript)]
+        return []
+
+    async def finish(self, *, reason: str | None) -> list[StreamingAsrEvent]:
+        return []
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def session_start_payload(*, output_sample_rate: int = 16000) -> dict[str, object]:
     return {
-        "type": "connect",
-        "device_id": "device_aabbccddeeff",
-        "input_audio_config": {
+        "type": "session_start",
+        "protocol_version": "ai-session-ws/1",
+        "client_id": CLIENT_ID,
+        "input_media_config": {
+            "media_type": "audio",
             "format": "pcm_s16le",
             "sample_rate": 16000,
             "channels": 1,
             "bits_per_sample": 16,
         },
-        "output_audio_config": {
+        "output_media_config": {
+            "media_type": "audio",
             "format": "pcm_s16le",
             "sample_rate": output_sample_rate,
             "channels": 1,
@@ -305,46 +342,22 @@ def connect_payload(*, output_sample_rate: int = 16000) -> dict[str, object]:
     }
 
 
-def hello_payload(*, session_id: str = SESSION_ID, cold_start_warmup: bool = False, trace_id: str = "trace") -> dict[str, object]:
-    return {
-        "type": "hello",
-        "session_id": session_id,
-        "cold_start_warmup": cold_start_warmup,
-        "trace_id": trace_id,
-    }
-
-
-def audio_metadata(*, trace_id: str = "trace", actual_bytes: int = 2, session_id: str = SESSION_ID, turn_id: str = TURN_ID) -> dict[str, object]:
-    return {
-        "type": "audio",
-        "session_id": session_id,
-        "turn_id": turn_id,
-        "trace_id": trace_id,
-        "audio_format": "pcm_s16le",
-        "sample_rate": 16000,
-        "channels": 1,
-        "bits_per_sample": 16,
-        "actual_bytes": actual_bytes,
-        "duration_ms": 1,
-    }
-
-
-def tts_result() -> TtsResult:
+def tts_result(*, sample_rate: int = 16000) -> TtsResult:
     return TtsResult(
-        audio=TtsAudioRef(bytes_data=make_wav_bytes(), format="wav"),
+        audio=TtsAudioRef(
+            bytes_data=make_pcm_bytes(),
+            format="pcm_s16le",
+            sample_rate=sample_rate,
+            channels=1,
+            bit_depth=16,
+        ),
         timing=TtsTiming(started_at_ms=0, ended_at_ms=1, latency_ms=1),
         provider_info=TtsProviderInfo(provider="fake"),
     )
 
 
-def make_wav_bytes() -> bytes:
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(16000)
-        wav.writeframes(b"\x01\x00\x02\x00" * 40)
-    return buffer.getvalue()
+def make_pcm_bytes() -> bytes:
+    return b"\x01\x00\x02\x00" * 40
 
 
 def json_types(ws: FakeGatewayWebSocket) -> list[object]:
@@ -355,8 +368,13 @@ def error_codes(ws: FakeGatewayWebSocket) -> list[object]:
     return [payload["code"] for payload in ws.sent_json if payload.get("type") == "error"]
 
 
-def disconnect_reasons(ws: FakeGatewayWebSocket) -> list[object]:
-    return [payload["reason"] for payload in ws.sent_json if payload.get("type") == "disconnect"]
+def session_close_reasons(ws: FakeGatewayWebSocket) -> list[object]:
+    return [payload["reason"] for payload in ws.sent_json if payload.get("type") == "session_close"]
+
+
+async def wait_for_session_start_ack(ws: FakeGatewayWebSocket) -> str:
+    await wait_until(lambda: json_types(ws) == ["session_start_ack"])
+    return str(ws.sent_json[0]["session_id"])
 
 
 async def wait_until(predicate: Callable[[], bool], *, timeout_s: float = 1.0) -> None:

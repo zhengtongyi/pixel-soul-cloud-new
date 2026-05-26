@@ -37,8 +37,6 @@ from cloud_new.clients.tts_client import TtsOutputConfig, TtsRequest, create_tts
 
 
 DEVICE_ID = "device_001122334455"
-SESSION_ID = "sess_local_smoke"
-TURN_ID = "turn_local_smoke"
 
 
 def log(message: str) -> None:
@@ -67,14 +65,14 @@ def tcp_ready(name: str, port: str) -> None:
     log(f"{name} tcp ok: 127.0.0.1:{port}")
 
 
-def wav_metadata(path: Path) -> tuple[AsrAudioMetadata, dict[str, object]]:
+def wav_metadata(path: Path) -> AsrAudioMetadata:
     with wave.open(str(path), "rb") as wav:
         sample_rate = wav.getframerate()
         channels = wav.getnchannels()
         bits_per_sample = wav.getsampwidth() * 8
         frames = wav.getnframes()
     duration_ms = int(frames * 1000 / sample_rate)
-    asr_metadata = AsrAudioMetadata(
+    return AsrAudioMetadata(
         audio_format="wav",
         sample_rate=sample_rate,
         channels=channels,
@@ -82,19 +80,6 @@ def wav_metadata(path: Path) -> tuple[AsrAudioMetadata, dict[str, object]]:
         duration_ms=duration_ms,
         bytes_len=path.stat().st_size,
     )
-    gateway_metadata = {
-        "type": "audio",
-        "session_id": SESSION_ID,
-        "turn_id": TURN_ID,
-        "trace_id": "local-smoke-audio",
-        "audio_format": "wav",
-        "sample_rate": sample_rate,
-        "channels": channels,
-        "bits_per_sample": bits_per_sample,
-        "actual_bytes": path.stat().st_size,
-        "duration_ms": duration_ms,
-    }
-    return asr_metadata, gateway_metadata
 
 
 def wav_stream_input(path: Path) -> tuple[bytes, dict[str, object], int]:
@@ -109,6 +94,7 @@ def wav_stream_input(path: Path) -> tuple[bytes, dict[str, object], int]:
             f"gateway streaming smoke requires mono 16-bit wav, got channels={channels} bits={bits_per_sample}"
         )
     config = {
+        "media_type": "audio",
         "format": "pcm_s16le",
         "sample_rate": sample_rate,
         "channels": channels,
@@ -127,7 +113,7 @@ async def close_client(client: object) -> None:
 
 
 async def smoke_asr(audio_path: Path) -> None:
-    asr_metadata, _ = wav_metadata(audio_path)
+    asr_metadata = wav_metadata(audio_path)
     client = create_asr_client_from_config_file(os.environ["PIXEL_SOUL_ASR_CONFIG"])
     try:
         result = await client.transcribe(
@@ -177,11 +163,13 @@ async def smoke_gateway(audio_path: Path) -> None:
         await ws.send(
             json.dumps(
                 {
-                    "type": "connect",
-                    "device_id": DEVICE_ID,
-                    "trace_id": "local-smoke-connect",
-                    "input_audio_config": input_config,
-                    "output_audio_config": {
+                    "type": "session_start",
+                    "protocol_version": "ai-session-ws/1",
+                    "client_id": DEVICE_ID,
+                    "trace_id": "local-smoke-session-start",
+                    "input_media_config": input_config,
+                    "output_media_config": {
+                        "media_type": "audio",
                         "format": "pcm_s16le",
                         "sample_rate": 16000,
                         "channels": 1,
@@ -192,36 +180,9 @@ async def smoke_gateway(audio_path: Path) -> None:
                 separators=(",", ":"),
             )
         )
-        await expect_json(ws, "connect_ack", timeout_s=10.0)
-
-        await ws.send(
-            json.dumps(
-                {
-                    "type": "hello",
-                    "session_id": SESSION_ID,
-                    "cold_start_warmup": False,
-                    "trace_id": "local-smoke-hello",
-                },
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-        )
-        await wait_json_until(ws, "hello_ack", timeout_s=10.0)
-
-        stream_id = "stream_local_smoke"
-        await ws.send(
-            json.dumps(
-                {
-                    "type": "audio_stream_start",
-                    "session_id": SESSION_ID,
-                    "turn_id": TURN_ID,
-                    "stream_id": stream_id,
-                    "trace_id": "local-smoke-stream-start",
-                },
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-        )
+        ack = await expect_json(ws, "session_start_ack", timeout_s=10.0)
+        session_id = str(ack["session_id"])
+        await ws.send(json.dumps({"type": "wake_start", "session_id": session_id, "trace_id": "local-smoke-wake"}, separators=(",", ":")))
         chunk_bytes = max(3200, input_config["sample_rate"] * input_config["channels"] * 2 // 10)
         for offset in range(0, len(pcm), chunk_bytes):
             await ws.send(pcm[offset : offset + chunk_bytes])
@@ -235,7 +196,7 @@ async def smoke_gateway(audio_path: Path) -> None:
             % (result["text"], result["pcm_bytes"], result["binary_frames"])
         )
 
-        await ws.send(json.dumps({"type": "end", "session_id": SESSION_ID, "trace_id": "local-smoke-end"}, separators=(",", ":")))
+        await ws.send(json.dumps({"type": "session_close", "session_id": session_id, "trace_id": "local-smoke-close", "reason": "client_request"}, separators=(",", ":")))
 
 
 async def expect_json(ws: object, expected_type: str, *, timeout_s: float) -> dict[str, object]:
@@ -254,6 +215,8 @@ async def wait_json_until(ws: object, expected_type: str, *, timeout_s: float) -
         payload = await recv_json(ws, timeout_s=remaining)
         if payload.get("type") == "error":
             raise AssertionError(f"gateway returned error: {payload}")
+        if payload.get("type") == "session_close":
+            raise AssertionError(f"gateway closed session during smoke: {payload}")
         if payload.get("type") == expected_type:
             return payload
 
@@ -279,13 +242,11 @@ async def wait_stream_reply(ws: object, *, timeout_s: float) -> dict[str, object
             raise AssertionError(f"JSON frame must be object: {payload}")
         if payload.get("type") == "error":
             raise AssertionError(f"gateway returned error: {payload}")
-        if payload.get("type") == "disconnect":
-            raise AssertionError(f"gateway disconnected during smoke: {payload}")
-        if payload.get("type") == "event" and payload.get("event") == "reply_text":
-            data = payload.get("data")
-            if isinstance(data, dict):
-                reply_text += str(data.get("text") or "")
-        if payload.get("type") == "event" and payload.get("event") == "turn_done":
+        if payload.get("type") == "session_close":
+            raise AssertionError(f"gateway closed session during smoke: {payload}")
+        if payload.get("type") == "output_text":
+            reply_text += str(payload.get("text") or "")
+        if payload.get("type") == "turn_done":
             turn_done = True
         if reply_text.strip() and pcm_bytes > 0 and turn_done:
             return {"text": reply_text.strip(), "pcm_bytes": pcm_bytes, "binary_frames": binary_frames}

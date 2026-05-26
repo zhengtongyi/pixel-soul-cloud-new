@@ -1,331 +1,264 @@
 # WebSocket 协议
 
-本文描述 ESP32-S3 设备与 Pixel Soul Cloud gateway 之间的 WebSocket 协议。JSON 消息使用 text frame，音频使用 binary frame。
+本文描述 ESP32-S3 设备与 Pixel Soul Cloud gateway 之间当前唯一对外协议：`ai-session-ws/1`。JSON 消息使用 WebSocket text frame；音频输入和输出使用独立 binary frame。
 
-## 连接约定
+当前主路径：
 
-- 设备连接 gateway 的 WebSocket 地址，默认端口为 `8765`。
-- 第一帧必须是 JSON `connect`。
-- 如果第一帧不是合法 JSON object 或 `type != "connect"`，gateway 返回 `error` 后关闭连接。
-- `device_id` 必须匹配 `device_aabbccddeeff`，其中后缀是 12 位小写十六进制字符。
+```text
+Client                         Server
+  |                               |
+  | session_start                 |
+  |------------------------------>|
+  | session_start_ack             |
+  |<------------------------------|
+  | wake_start(optional)          |
+  |------------------------------>|
+  | binary input audio...         |
+  |------------------------------>|
+  | turn_new                      |
+  |<------------------------------|
+  | output_text                   |
+  |<------------------------------|
+  | binary output audio...        |
+  |<------------------------------|
+  | turn_done                     |
+  |<------------------------------|
+  | session_close                 |
+  |<----------------------------->|
+```
 
-## 音频能力
+旧消息 `connect`、`hello`、`audio`、`audio_stream_start`、`audio_stream_end`、`cancel`、`end`、`connect_ack`、`hello_ack`、`session_ended`、`disconnect`、`asr_partial`、`asr_final`、`turn_cancelled`、`reply_text` 以及应用层 JSON `ping`、`pong` 不属于当前对外协议。session active 后收到这些旧消息，Server 返回 `error(code="unsupported_message_type", retryable=false, scope="connection")`，随后发送 `session_close(reason="protocol_error")` 并关闭 WebSocket。
 
-`connect` 中声明输入和输出音频能力：
+## 连接与 Session
 
-| 方向 | 支持值 |
-|---|---|
-| 输入格式 | `pcm_s16le`、`wav` |
-| 输出格式 | `pcm_s16le` |
-| 采样率 | `16000`、`24000`、`48000` |
-| 声道 | `1` |
-| 位深 | `16` |
-| 增益 | `gain_db` 为 `-24` 到 `24` 的整数，默认 `0` |
+- 第一帧必须是 JSON object，且 `type == "session_start"`。
+- `protocol_version` 必须是 `ai-session-ws/1`。
+- `client_id` 是外部协议字段；Server 内部可能映射为 `device_id` 用于连接表。
+- `input_media_config` 和 `output_media_config` 声明本 session 的媒体能力。
+- `session_start_ack.accepted=true` 后 session active，Client 可以发送 `wake_start`，也可以直接持续上传 binary PCM。
 
-## 上行消息
+非法首帧收口：
 
-### `connect`
+```text
+error(code=expected_session_start|invalid_json|invalid_frame_type|unsupported_protocol_version|invalid_session_start,
+      retryable=false,
+      scope=connection)
+session_close(reason=protocol_error)  # pre-session 例外：可不带 session_id
+WebSocket close
+```
 
-第一帧，声明设备身份和音频配置。
+缺少 `client_id`、`client_id` 为空、session_start 结构非法或媒体字段非法时，错误码使用 `invalid_session_start`。
+
+WebSocket transport decode error 在 `session_start_ack` 前由 Gateway 作为 pre-session protocol error 处理；在 `session_start_ack` 后由 DeviceSession 作为 post-session protocol error 处理。post-session protocol error 的 `error` 和 `session_close(reason="protocol_error")` 都必须携带当前 active `session_id`。
+
+如果 Server 创建 session 失败，错误码使用 `session_create_failed`，公开消息固定为 `session create failed`，随后发送 `session_close(reason="protocol_error")` 并关闭 WebSocket。真实异常只允许进入内部日志，不得下发给设备。
+
+## 媒体配置
 
 ```json
 {
-  "type": "connect",
-  "device_id": "device_aabbccddeeff",
+  "media_type": "audio",
+  "format": "pcm_s16le",
+  "sample_rate": 16000,
+  "channels": 1,
+  "bits_per_sample": 16
+}
+```
+
+| 字段 | 支持值 |
+|---|---|
+| `media_type` | `audio` |
+| input `format` | `pcm_s16le`, `wav` |
+| output `format` | `pcm_s16le` |
+| `sample_rate` | `16000`, `24000`, `48000` |
+| `channels` | `1` |
+| `bits_per_sample` | `16` |
+
+## Client -> Server
+
+### `session_start`
+
+```json
+{
+  "type": "session_start",
+  "protocol_version": "ai-session-ws/1",
+  "client_id": "device_aabbccddeeff",
   "trace_id": "optional-trace-id",
-  "input_audio_config": {
+  "input_media_config": {
+    "media_type": "audio",
     "format": "pcm_s16le",
     "sample_rate": 16000,
     "channels": 1,
-    "bits_per_sample": 16,
-    "gain_db": 0
+    "bits_per_sample": 16
   },
-  "output_audio_config": {
+  "output_media_config": {
+    "media_type": "audio",
     "format": "pcm_s16le",
     "sample_rate": 16000,
     "channels": 1,
-    "bits_per_sample": 16,
-    "gain_db": 0
+    "bits_per_sample": 16
   }
 }
 ```
 
-### `hello`
+### `wake_start`
 
-创建或确认 active session。
+`wake_start` 只表示 Client 本地 WakeNet 已触发，Server 可做内部预热。它不创建 session、不创建 turn、不分配 `turn_id`，也没有 ACK。
 
 ```json
 {
-  "type": "hello",
-  "device_id": "device_aabbccddeeff",
-  "session_id": "sess_001",
+  "type": "wake_start",
+  "session_id": "sess_xxx",
   "trace_id": "optional-trace-id",
+  "reason": "wake_word",
   "cold_start_warmup": true
 }
 ```
 
-已有 active session 时，`hello.session_id` 必须与当前 session 匹配；匹配时 gateway 只回 ack，不重复启动问候。
-
-### `audio` + binary
-
-上传一轮用户语音。`audio` JSON 后必须紧跟一个 binary frame。
+如果 Server 忙，返回：
 
 ```json
 {
-  "type": "audio",
-  "device_id": "device_aabbccddeeff",
-  "session_id": "sess_001",
-  "turn_id": "turn_001",
-  "trace_id": "optional-trace-id",
-  "audio_format": "pcm_s16le",
-  "sample_rate": 16000,
-  "channels": 1,
-  "bits_per_sample": 16,
-  "actual_bytes": 32000,
-  "duration_ms": 1000,
-  "purpose": "turn"
+  "type": "error",
+  "code": "server_busy",
+  "message": "server busy",
+  "retryable": true,
+  "scope": "session",
+  "session_id": "sess_xxx"
 }
 ```
 
-binary payload 的长度应与 `actual_bytes` 一致；音频格式必须匹配 `connect.input_audio_config`。`purpose` 可省略，默认等同 `turn`。
+`server_busy` 不默认关闭 session。设备侧如果 `wake_start` 发送失败，不应继续盲目上传本次 wake 后 PCM，应按 session 错误策略重试或等待下一次唤醒。
 
-`purpose=control_probe` 用于播放/思考中的打断确认：Cloud 只执行 ASR + pre-agent route，不进入 Agent/TTS。命中停止短句时下发 `turn_cancelled`；未命中时下发 `control_probe_done`，保持当前回复继续。
+### binary input audio
 
-### `audio_stream_start` + binary... + server-side endpoint
+`session_start_ack.accepted=true` 后，Client 持续发送 binary input audio frame。Server 根据 `session_start.input_media_config` 解释音频，并通过 streaming ASR 和 server-side endpointing 识别有效人声。
 
-流式 ASR 主路径。`connect` 负责协商输入音频格式；`audio_stream_start` 后连续 binary frame 都按 `connect.input_audio_config` 解释，当前固件对齐格式为 `pcm_s16le / 16000 / mono / 16-bit`。
+### `session_close`
+
+任一方需要结束 session 时发送：
 
 ```json
 {
-  "type": "audio_stream_start",
-  "session_id": "sess_001",
-  "turn_id": "turn_001",
-  "stream_id": "stream_001",
+  "type": "session_close",
+  "session_id": "sess_xxx",
+  "reason": "client_request",
   "trace_id": "optional-trace-id"
 }
 ```
 
-Cloud 在 active stream 内执行 server-side endpointing：检测到“有足够语音 + 尾部静音”后，主动 flush 当前 ASR session，发送 `asr_final`，并继续保留同一个 upstream stream 接收后续音频。这样设备 WakeNet 后可以持续上行 PCM，不需要依赖本地 VAD 的 `SPEECH_END/TIMEOUT` 来切分业务 turn。
-
-`audio_stream_end` 仍保留为显式结束当前 stream 的回滚/收口消息，通常只在设备主动结束 session、watchdog timeout 或禁用 AI 时发送：
+session active 后，`session_close` 只有携带当前 `session_id` 才能生效。缺失、空字符串或不匹配当前 active session 的 `session_close.session_id` 都视为 `session_id_mismatch`：
 
 ```json
 {
-  "type": "audio_stream_end",
-  "session_id": "sess_001",
-  "stream_id": "stream_001",
-  "reason": "user_done"
+  "type": "error",
+  "code": "session_id_mismatch",
+  "retryable": false,
+  "scope": "session",
+  "session_id": "sess_xxx"
 }
 ```
 
-连续 stream 下，`turn_id` 由设备在 `audio_stream_start` 时生成并在该 stream 生命周期内保持稳定。Cloud 的每次 server-side endpoint 都会复用该 `turn_id` 下发 `asr_final`、`reply_text` 和 `turn_done`；设备按这些事件序列进入下一轮监听，不要求 Cloud 为每个 utterance 派生新 `turn_id`。
+接收方必须保持当前 session active，不发送 `session_close(reason="protocol_error")`，不关闭 WebSocket。只有 `session_close.session_id == active_session_id` 时，接收方才按 remote close 收口当前 session。pre-session protocol error 是唯一允许 Server 发送不带 `session_id` 的 `session_close(reason="protocol_error")` 的场景。
 
-没有 active stream 时收到 binary frame，Cloud 返回协议错误；已有 active stream 时，binary frame 进入当前流式 ASR session 和端点检测器。旧版 one-shot `audio + binary` 和 `purpose=control_probe` 保留作为回滚路径。
+## Server -> Client
 
-### `cancel`
-
-取消当前 voice job，保留 active session。
+### `session_start_ack`
 
 ```json
 {
-  "type": "cancel",
-  "device_id": "device_aabbccddeeff",
-  "session_id": "sess_001",
-  "turn_id": "turn_001",
-  "reason": "client_cancel",
-  "trace_id": "optional-trace-id"
-}
-```
-
-如果 `turn_id` 存在，必须与当前 turn 匹配。
-
-### `end`
-
-结束 active session。
-
-```json
-{
-  "type": "end",
-  "device_id": "device_aabbccddeeff",
-  "session_id": "sess_001",
-  "reason": "user_end",
-  "trace_id": "optional-trace-id"
-}
-```
-
-`end.session_id` 必须匹配当前 active session。
-
-## 下行消息
-
-### `connect_ack`
-
-```json
-{
-  "type": "connect_ack",
-  "device_id": "device_aabbccddeeff",
+  "type": "session_start_ack",
   "accepted": true,
+  "client_id": "device_aabbccddeeff",
+  "session_id": "sess_xxx",
   "trace_id": "optional-trace-id",
-  "input_audio_config": { "format": "pcm_s16le", "sample_rate": 16000, "channels": 1, "bits_per_sample": 16, "gain_db": 0 },
-  "output_audio_config": { "format": "pcm_s16le", "sample_rate": 16000, "channels": 1, "bits_per_sample": 16, "gain_db": 0 }
+  "input_media_config": {},
+  "output_media_config": {}
 }
 ```
 
-### `hello_ack`
+### `turn_new`
+
+Server 识别到有效人声并成功建立 voice job 后发送。`turn_id` 由 Server 分配。新的 `turn_new` 是强边界；如果旧 turn 尚未 `turn_done`，旧 output context 被隐式替换，旧 turn 的迟到 `output_text`、binary PCM、`turn_done` 都会被丢弃，不再额外发送 `turn_cancelled`。
 
 ```json
 {
-  "type": "hello_ack",
-  "device_id": "device_aabbccddeeff",
-  "started": true,
-  "session_id": "sess_001",
-  "trace_id": "optional-trace-id"
-}
-```
-
-`started: false` 表示该 session 已存在，本次 hello 只是确认。
-
-### `event`
-
-用于 session 和 turn 状态事件。
-
-```json
-{
-  "type": "event",
-  "event": "session_started",
-  "device_id": "device_aabbccddeeff",
-  "session_id": "sess_001",
-  "trace_id": "optional-trace-id",
-  "data": {}
-}
-```
-
-当前常见事件包括 `session_started`、`session_ended`、`turn_done`、`turn_cancelled`、`control_probe_done`。
-
-`turn_cancelled` 可能由设备上行 `cancel` 触发，也可能由 `control_probe` 识别到 `停下 / 别说了 / 太吵了` 等停止短句触发。停止短句触发时，`reason` 为 `stop_text`，`data.user_text` 带 ASR 文本。
-
-流式 ASR 进展也通过 `event` 下发：
-
-```json
-{
-  "type": "event",
-  "event": "asr_partial",
-  "device_id": "device_aabbccddeeff",
-  "session_id": "sess_001",
-  "turn_id": "turn_001",
-  "stream_id": "stream_001",
+  "type": "turn_new",
+  "session_id": "sess_xxx",
+  "turn_id": "turn_xxx",
   "trace_id": "optional-trace-id",
   "data": {
-    "user_text": "你好",
     "text": "你好"
   }
 }
 ```
 
-`asr_final` 使用同一结构。LISTENING 状态收到 final transcript 后进入 `Pre-Agent Router -> Agent -> TTS streaming -> reply_text + binary PCM -> turn_done`；THINKING/SPEAKING 忙时只识别短 stop intent，命中后取消当前 turn 并下发 `turn_cancelled(reason=stop_text)`，非 stop 长句只记录并忽略，不排队。
+无 final、空 transcript、noise transcript、可忽略 ASR error 不产生 `turn_new`，也不发送 `turn_done`；Server 只重置 ASR/endpoint 状态并保持 session active。
 
-### `reply_text`
-
-Agent 产出可展示句子并进入 TTS 时，Cloud 下发独立文本事件。该事件只驱动文本展示，不代表音频边界，也不要求设备立即启动播放。
+### `output_text`
 
 ```json
 {
-  "type": "event",
-  "event": "reply_text",
-  "device_id": "device_aabbccddeeff",
-  "session_id": "sess_001",
-  "turn_id": "turn_001",
+  "type": "output_text",
+  "session_id": "sess_xxx",
+  "turn_id": "turn_xxx",
   "trace_id": "optional-trace-id",
-  "data": {
-    "kind": "reply",
-    "text": "你好，我在。",
-    "chunk_index": 0
-  }
+  "chunk_index": 1,
+  "text": "收到，马上来。"
 }
 ```
 
-### binary PCM 下行音频流
+`output_text` 只表示可展示文本，不表示 binary audio 边界。
 
-Cloud session active 后，TTS 音频直接通过独立 binary frame 连续下发。设备按 `connect_ack.output_audio_config` 解释每帧 PCM；当前默认输出为 `pcm_s16le / 16000Hz / mono / 16-bit`。
+### binary output audio
 
-下行 binary frame 不携带 JSON metadata，不与 `reply_text` 一一配对。设备收到首帧 binary PCM 时打开播放输出，后续 frame 直接写入；收到 `turn_done`、`turn_cancelled`、`disconnect` 或本地 `end` 时停止当前播放输出。
+Server 以独立 binary frame 下发 PCM。binary output audio 不携带 JSON metadata，归属由当前 active output context 决定。
 
-### `audio_chunk` + binary PCM（回滚路径）
-
-旧版 one-shot TTS 回滚路径仍保留：`audio_chunk` JSON 后紧跟 binary PCM。新流式主路径不依赖该消息；新设备应优先支持独立 binary PCM。
-
-### `error`
+### `turn_done`
 
 ```json
 {
-  "type": "error",
-  "code": "session_not_started",
-  "message": "session is not started",
-  "device_id": "device_aabbccddeeff",
-  "session_id": "sess_001",
-  "turn_id": "turn_001",
+  "type": "turn_done",
+  "session_id": "sess_xxx",
+  "turn_id": "turn_xxx",
   "trace_id": "optional-trace-id"
 }
 ```
 
-常见错误码包括：
+`turn_done` 只表示当前 turn 正常完成，不关闭 session。Server 只有在成功发送过对应 `turn_new`，且该 `turn_id` 仍是当前 active output context 时，才会发送 `turn_done`。
 
-- `invalid_connect`
-- `expected_connect`
-- `device_id_mismatch`
-- `unsupported_message_type`
-- `invalid_hello`
-- `session_not_started`
-- `session_id_mismatch`
-- `invalid_audio_metadata`
-- `audio_binary_missing`
-- `voice_pipeline_busy`
-- `invalid_cancel`
-- `turn_id_mismatch`
-- `invalid_end`
-- `asr_failed`
-- `asr_provider_busy`
-- `agent_failed`
-- `tts_failed`
-- `tts_provider_busy`
-- `audio_normalize_failed`
-- `internal_error`
+### `session_close`
 
-### `disconnect`
+| reason | 含义 | 默认超时 |
+|---|---|---|
+| `input_audio_idle_timeout` | session active 后长期没有收到 binary input audio。BOOT 后长期无 WakeNet 时这是正常收口，不是协议错误。 | 45 秒 |
+| `no_voice_timeout` | 已进入输入音频流，但长期没有有效人声 final。 | 45 秒 |
+| `protocol_error` | 收到非法协议消息。 | 不适用 |
+| `client_request` | Client 或语音意图主动结束。 | 不适用 |
+| `internal_error` | Server 内部不可恢复错误。 | 不适用 |
+| `server_shutdown` | Server 替换连接或关闭。 | 不适用 |
+
+post-session 的 `input_audio_idle_timeout`、`no_voice_timeout`、`client_request`、`protocol_error` 都必须携带 `session_id`。
+
+## 错误结构
 
 ```json
 {
-  "type": "disconnect",
-  "reason": "session_replaced",
-  "device_id": "device_aabbccddeeff",
-  "session_id": "sess_001"
+  "type": "error",
+  "code": "server_busy",
+  "message": "server busy",
+  "retryable": true,
+  "scope": "session",
+  "session_id": "sess_xxx",
+  "turn_id": "turn_xxx",
+  "trace_id": "optional-trace-id"
 }
 ```
 
-Cloud 主动流式超时时只发送一帧 `disconnect` 后关闭连接，不再补发 `session_ended`：
+约定：
 
-- `audio_stream_idle_timeout`：active stream 45 秒没有收到音频 frame。
-- `asr_text_timeout`：active stream 120 秒内没有产出 final transcript。
-
-## 状态语义
-
-```text
-connected
-  -> connect accepted
-  -> hello creates active session
-  -> audio_stream_start creates upstream audio stream
-  -> server-side endpoint creates one voice turn
-  -> asr_final creates one voice turn
-  -> reply_text + binary PCM stream + event turn_done
-  -> next server-side endpoint in the same stream, or cancel/end
-```
-
-- `connect` 只确认连接身份和音频能力，不等同于 AI session 开始。
-- `hello` 创建 active session，并可能触发冷启动问候。
-- `audio` 只在 active session 内有效。
-- `audio_stream_start` 创建当前上行音频流；Cloud 通过 server-side endpointing 主动切分 ASR turn。
-- `audio_stream_end` 是显式结束 stream 的回滚/收口消息，不是连续流主路径每轮必发消息。
-- 下行音频按 `connect_ack.output_audio_config` 连续发送 binary PCM；`reply_text` 只承载文本展示语义。
-- `audio_chunk` 仅作为旧 one-shot TTS 回滚路径保留。
-- `cancel` 取消当前 voice job，session 保持可用。
-- `end` 结束 active session。
-- 同一 `device_id` 新连接创建成功后，旧连接会被替换。
+- `server_busy` 必须是 `retryable=true`、`scope=session`，且不默认关闭 session。
+- session 创建失败使用固定公开错误 `error(code="session_create_failed", message="session create failed", retryable=false, scope=connection)`，不得下发真实异常文本。
+- transport decode error 和非法消息类型是 `retryable=false`、`scope=connection`。pre-session 由 Gateway 发送不带 `session_id` 的 `session_close(reason="protocol_error")`；post-session 由 DeviceSession 发送带 active `session_id` 的 `session_close(reason="protocol_error")` 并关闭 WebSocket。
+- active 后 `session_close.session_id` 缺失、为空或不匹配时返回 `session_id_mismatch`，该错误是 `scope=session`，不发送 `session_close(protocol_error)`，不关闭 WebSocket。
+- provider 内部路径、token、cookie、真实 endpoint、堆栈等不得下发给设备。

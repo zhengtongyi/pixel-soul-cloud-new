@@ -1,100 +1,94 @@
 # 架构说明
 
-Pixel Soul Cloud 是设备与外部 AI provider 之间的 WebSocket 语音 gateway。它负责连接管理、session/turn 状态、ASR -> Agent -> TTS 编排和设备音频格式归一化。
+Pixel Soul Cloud 是设备与外部 AI provider 之间的 WebSocket 语音 gateway。当前对外协议只保留 `ai-session-ws/1`，协议细节以 [protocol.md](protocol.md) 为准。
 
 ## 主链路
 
 ```text
 ESP32-S3 Device
-  -> WebSocket JSON/Binary frames
+  -> session_start / wake_start / binary input audio / session_close
   -> cloud_new.app.server.WebSocketTransport
   -> cloud_new.app.gateway.Gateway
   -> cloud_new.app.device_session.DeviceSession
-  -> cloud_new.audio.endpoint_detector.AudioEndpointDetector
-  -> cloud_new.pipeline.voice_pipeline.VoicePipeline
-  -> ASR client
+  -> streaming ASR session + endpoint detector
   -> Pre-Agent Router
+  -> cloud_new.pipeline.voice_pipeline.VoicePipeline
   -> Agent client streaming
   -> TTS client streaming
-  -> cloud_new.audio.streaming_resampler.StreamingPcmResampler / AudioNormalizer
-  -> reply_text event + continuous binary PCM
+  -> StreamingPcmResampler / AudioNormalizer
+  -> output_text + independent binary PCM + turn_done
 ```
 
-## 关键源码入口
-
-| 路径 | 职责 |
-|---|---|
-| `cloud_new/app/server.py` | WebSocket server 入口，默认监听 `0.0.0.0:8765`。 |
-| `cloud_new/app/gateway.py` | 只处理连接第一帧 `connect`，校验设备和音频能力，按 `device_id` 管理连接替换。 |
-| `cloud_new/app/device_session.py` | 管理单设备 session、turn、cancel/end、idle timeout 和下行消息。 |
-| `cloud_new/app/factory.py` | 从 ASR / Agent / TTS 配置创建 Gateway。 |
-| `cloud_new/pipeline/voice_pipeline.py` | 编排 ASR、Agent、TTS streaming 和设备 PCM 输出。 |
-| `cloud_new/pipeline/pre_agent_router.py` | 在 Agent 前处理停止、退出和设备动作等控制词。 |
-| `cloud_new/audio/endpoint_detector.py` | 对 active upstream PCM stream 做服务端端点检测，只判断音频边界。 |
-| `cloud_new/audio/audio_normalizer.py` | 将 one-shot TTS 输出归一化为设备协商的 PCM。 |
-| `cloud_new/audio/streaming_resampler.py` | 将 streaming TTS raw PCM 增量重采样为设备协商的 PCM。 |
-| `cloud_new/clients/` | ASR / Agent / TTS provider client 抽象和具体实现。 |
+旧 `connect/hello/audio/audio_stream_start/audio_stream_end/cancel/end/connect_ack/hello_ack/session_ended/disconnect/asr_partial/asr_final/turn_cancelled/reply_text/ping/pong` 不再是当前对外入口；active session 后收到旧 JSON 消息会触发 `unsupported_message_type` 和 `session_close(reason="protocol_error")`。
 
 ## 模块职责
 
-### Server
+| 路径 | 职责 |
+|---|---|
+| `cloud_new/app/server.py` | WebSocket server 与 transport adapter，只处理 frame 类型和 JSON decode；transport decode error 抛出结构化 `ProtocolFrameError`，不直接发送协议级 `error/session_close`。 |
+| `cloud_new/app/gateway.py` | 只读取第一帧 `session_start`，校验 `protocol_version`、`client_id`、媒体能力，处理 session 创建前的 protocol error，并按 `client_id` 管理连接替换。内部 session map 仍使用历史命名 `device_id`。 |
+| `cloud_new/app/device_session.py` | 单连接 owner，维护 active session、continuous input stream、active output turn、timeout、session 创建后的 protocol error 和下行 frame。 |
+| `cloud_new/app/factory.py` | 从 ASR / Agent / TTS 配置创建 Gateway 和每连接 VoicePipeline。 |
+| `cloud_new/pipeline/voice_pipeline.py` | 编排 Agent/TTS streaming 和设备 PCM 输出，不拥有 WebSocket/session 生命周期。 |
+| `cloud_new/pipeline/pre_agent_router.py` | 在 Agent 前处理停止、退出和设备动作等控制文本。 |
+| `cloud_new/audio/endpoint_detector.py` | 对持续上行 PCM 做服务端端点检测。 |
+| `cloud_new/audio/audio_normalizer.py` | 将 one-shot TTS 输出归一化为设备协商 PCM。 |
+| `cloud_new/audio/streaming_resampler.py` | 将 streaming TTS raw PCM 增量重采样为设备协商 PCM。 |
 
-`server.py` 将真实 WebSocket connection 适配成 Gateway 需要的最小接口：接收 JSON、接收 binary、发送 JSON、发送 binary、关闭连接。server 不理解业务协议，只负责 frame 类型和 JSON 解析。
+## Gateway
 
-### Gateway
+Gateway 只处理 `session_start`：
 
-Gateway 只读取第一条 `connect`：
+- 第一帧不是 JSON object：`error(code="invalid_json", scope="connection")`。
+- 第一帧不是 `session_start`：`error(code="expected_session_start", scope="connection")`。
+- `protocol_version` 不是 `ai-session-ws/1`：`error(code="unsupported_protocol_version", scope="connection")`。
+- 缺少 `client_id` 或 session_start 结构非法：`error(code="invalid_session_start", scope="connection")`。
+- 媒体配置非法：`error(code="invalid_session_start", scope="connection")`。
+- pre-session protocol error 后发送 `session_close(reason="protocol_error")`，该帧可不带 `session_id`。
+- WebSocketTransport 抛出的 `invalid_json/invalid_frame_type` 由 Gateway 按 pre-session protocol error 收口。
+- session 创建失败时只下发固定公开消息 `session create failed`，真实异常只进入内部日志；随后按 `session_close(reason="protocol_error")` 收口。
 
-- 校验第一帧必须是 JSON object。
-- 校验 `type == "connect"`。
-- 校验 `device_id` 格式为 `device_aabbccddeeff`。
-- 校验输入/输出音频能力。
-- 新 session 创建成功后，替换同 `device_id` 的旧 session。
+## DeviceSession
 
-普通业务消息不在 Gateway 层处理，连接接管后交给 DeviceSession。
+DeviceSession 固定为 ai-session 语义：
 
-### DeviceSession
+- `session_start` 创建 active session 并下发 `session_start_ack`。
+- `wake_start` 只作为本地唤醒后的预热通知，无 ACK，不创建 turn。
+- session active 后 binary frame 直接作为 input audio。
+- streaming ASR 和 endpoint detector 识别有效文本后，Server 成功建立 voice job 才分配 active output context 并下发 `turn_new`。
+- `VoicePipeline` 的可展示文本映射为顶层 `output_text`，PCM 以独立 binary frame 下发。
+- `turn_done` 只在对应 `turn_new` 已成功发送且仍为当前 active output context 时下发。
+- no-final、empty transcript、noise transcript、可忽略 ASR error 不产生 `turn_new/turn_done`，只重置 ASR/endpoint 状态并保持 session active。
+- 新 `turn_new` 隐式替换旧 output context；旧 turn 迟到输出会被丢弃。
+- post-session transport decode error 由 DeviceSession 发送带 active `session_id` 的 `error(..., scope="connection")` 和 `session_close(reason="protocol_error")` 后关闭 WebSocket。
+- post-session `session_close` 只有携带当前 active `session_id` 才能生效；缺失、空字符串或不匹配时只返回 `session_id_mismatch`，保持当前 session active，不发送 `session_close(protocol_error)`，不关闭 WebSocket。
+- `server_busy` 是 session-scope、retryable 错误，不默认关闭 session。
 
-DeviceSession 是单设备连接的状态机：
+`session_close` 校验流程：
 
-- `hello` 创建 active session。
-- `audio` 创建一轮 voice job。
-- `audio_stream_start` 创建持续上行音频流；后续 binary PCM 由服务端端点检测切出 ASR turn。
-- `cancel` 取消当前 voice job，但保留 active session。
-- `end` 结束 active session。
-- provider 失败只结束当前 turn。
-- 下发 `connect_ack`、`hello_ack`、`event`、独立 binary PCM、`error`、`disconnect`。
+```text
+active session
+  recv session_close
+      |
+      v
+check session_id
+  |-- missing/empty  -> error(session_id_mismatch), keep active
+  |-- other session  -> error(session_id_mismatch), keep active
+  |-- active session -> close current session and WebSocket
+```
 
-DeviceSession 为每个连接持有独立 VoicePipeline，因此 pipeline 的 cancel 状态按设备连接隔离；ASR / Agent / TTS client 可由 factory 复用。
+## Timeout
 
-服务端端点检测属于 DeviceSession 的 active stream 边界：它只消费 `connect.input_audio_config` 对应的 PCM，输出“是否到达语音尾端”。它不判断 WakeNet、不判断 stop intent，也不直接调用 Agent/TTS。检测到 endpoint 后，DeviceSession flush 当前 streaming ASR session，处理 `asr_final`，然后在同一个 upstream stream 内创建下一段 ASR session。
+| 条件 | 对外收口 |
+|---|---|
+| session active 后长期没有 binary input audio | `session_close(reason="input_audio_idle_timeout", session_id=...)`，默认 45 秒 |
+| input stream 长期没有有效人声 final | `session_close(reason="no_voice_timeout", session_id=...)`，默认 45 秒 |
+| protocol error | `error(..., scope="connection")` 后 `session_close(reason="protocol_error")` |
 
-### VoicePipeline
+BOOT 后长期没有 WakeNet 导致 `input_audio_idle_timeout` 是正常收口，不是协议错误。
 
-VoicePipeline 编排一轮音频处理：
+## 边界
 
-1. 将设备音频交给 ASR client。
-2. 通过 Pre-Agent Router 处理控制词和 agent hint。
-3. 调用 Agent client 生成回复，支持 streaming delta。
-4. 按句子边界切分 TTS 请求。
-5. 句子进入 TTS 前触发 `reply_text` 回调，供设备展示。
-6. 调用 TTS client streaming 合成音频。
-7. 将 provider 音频增量归一化为设备输出配置，并产出一个或多个 `PipelineAudioChunk`。主路径由 DeviceSession 只取其中 PCM，以独立 binary frame 下发；`audio_chunk` metadata 仅保留为回滚路径。
-
-### Clients / Providers
-
-clients 层隔离外部 provider 的协议差异：
-
-- ASR：音频转文本。
-- Agent：文本生成和 streaming。
-- TTS：文本转音频。
-
-provider server 多数是外部服务，不由 gateway 进程自动部署。详细见 [Provider 说明](providers.md)。
-
-## 设计边界
-
-- 本仓库不是 ESP-IDF 固件仓库。
-- Docker Compose 只部署 gateway，不部署全套 AI provider。
 - `agent_session_key` 只在 Cloud 内部派生并传给 Agent provider，不下发给设备。
-- 默认测试不依赖真实 provider。
-- 当前实现以单设备 session 状态正确性和 provider 保护为主，不承诺高并发能力。
+- provider secret、真实 endpoint、cookie、token、堆栈不得进入对外协议。
+- pipeline 只通过 callback 交回文本和 PCM，不直接发送 WebSocket frame。

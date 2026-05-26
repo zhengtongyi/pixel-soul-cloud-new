@@ -1,7 +1,317 @@
 # VoicePipeline 业务需求
 
-本文的完整历史版本已归档到 [../../docs/archive/voice_pipeline_业务需求.md](../../docs/archive/voice_pipeline_业务需求.md)。
+## 1. 定位
 
-当前 VoicePipeline 职责请阅读 [../../docs/architecture.md](../../docs/architecture.md)，provider 边界请阅读 [../../docs/providers.md](../../docs/providers.md)。
+`VoicePipeline` 是 Cloud 语音业务的一轮 ASR、Agent stream、TTS streaming 和音频归一化编排模块，负责把设备上行音频或已识别文本转换成设备可播放的 `PipelineAudioChunk`。
 
-保留此文件作为旧路径入口，避免读者继续维护多份重复需求文档。
+它负责：
+
+- 调用 ASR provider，把设备上行音频转成文本。
+- 调用 Agent streaming provider，消费 `delta / done` 事件。
+- 按句末标点和 Agent done 做句子切分。
+- 每句进入 TTS 前先通知上层发送 `reply_text`。
+- 调用 `TtsClient.stream_synthesize()` 生成 provider 原始流式音频。
+- 对 TTS raw PCM 使用 `StreamingPcmResampler` 做增量重采样。
+- 对非 raw provider 音频使用 `normalize_tts_audio()` 做 one-shot fallback 归一化。
+- 生成 `PipelineAudioChunk` 并交给上层 `send_chunk`。
+
+它不负责：
+
+- WebSocket 连接和 frame 收发。
+- 设备 JSON 协议和下行 binary frame 协议。
+- `session_start / wake_start / session_close` 状态机。
+- server-side endpointing 和 active upstream stream 生命周期。
+- `session_id / turn_id / agent_session_key` 生成。
+- `input_audio_idle_timeout`、`no_voice_timeout`。
+- 真实设备下行 `output_text`、`turn_done`、`session_close` 或 binary frame 发送。
+
+主链路：
+
+```text
+DeviceSession
+  -> VoicePipeline.transcribe_audio(audio)
+  -> pre_agent_router
+  -> VoicePipeline.run_text_turn(...)
+  -> Agent stream delta/done
+  -> sentence ready
+  -> send_reply_text(text)
+  -> TtsClient.stream_synthesize(sentence)
+  -> _normalize_tts_stream()
+  -> send_chunk(PipelineAudioChunk)
+  -> DeviceSession sends audio to device
+```
+
+模块级业务流程图：
+
+```text
++-------------------------------+
+| DeviceSession                 |
+| 收到设备音频或已识别文本        |
++---------------+---------------+
+                |
+                v
++-------------------------------+
+| VoicePipeline.transcribe_audio |
+| 调用 ASR provider 转文本        |
++---------------+---------------+
+                |
+                v
++-------------------------------+
+| ASR 文本有效?                  |
++-------+---------------+-------+
+        |               |
+        | 否            | 是
+        v               v
++----------------+   +-------------------------------+
+| PipelineError  |   | pre_agent_router              |
+| 空文本 / 噪声   |   | 进入 Agent 前控制路由          |
++----------------+   +---------------+---------------+
+                                    |
+                                    v
+                    +-------------------------------+
+                    | 控制路由结果                   |
+                    +-------+---------------+-------+
+                            |               |
+                            | 控制意图       | normal
+                            v               v
+              +---------------------+   +-------------------------------+
+              | app 层处理控制语义   |   | VoicePipeline.run_text_turn  |
+              | 不进入 Agent/TTS     |   | 消费 Agent stream             |
+              +---------------------+   +---------------+---------------+
+                                                      |
+                                                      v
+                                      +-------------------------------+
+                                      | Agent event: delta / done      |
+                                      | 句末标点或 done 触发句子 ready |
+                                      +---------------+---------------+
+                                                      |
+                                                      v
+                                      +-------------------------------+
+                                      | send_reply_text(sentence)      |
+                                      | 文本先于音频下发               |
+                                      +---------------+---------------+
+                                                      |
+                                                      v
+                                      +-------------------------------+
+                                      | TtsClient.stream_synthesize    |
+                                      | 生成 provider 流式音频         |
+                                      +---------------+---------------+
+                                                      |
+                                                      v
+                                      +-------------------------------+
+                                      | _normalize_tts_stream          |
+                                      | 归一化 / 重采样为设备 PCM      |
+                                      +---------------+---------------+
+                                                      |
+                                                      v
+                                      +-------------------------------+
+                                      | PCM 有效?                      |
+                                      +-------+---------------+-------+
+                                              |               |
+                                              | 否            | 是
+                                              v               v
+                                      +---------------+   +-------------------------------+
+                                      | PipelineError |   | send_chunk                    |
+                                      | normalize 失败 |   | PipelineAudioChunk            |
+                                      +---------------+   +---------------+---------------+
+                                                              |
+                                                              v
+                                                      +-------------------------------+
+                                                      | DeviceSession                 |
+                                                      | 下发设备音频                   |
+                                                      +-------------------------------+
+```
+
+职责边界图：
+
+```text
++-------------------------+        +-------------------------+
+| DeviceSession           |        | Provider clients        |
+| WebSocket / session     |        | ASR / Agent / TTS       |
+| turn / timeout / events |        | provider protocol       |
++-----------+-------------+        +------------+------------+
+            |                                   ^
+            | AudioTurnInput / user_text        |
+            v                                   | AsrRequest
++-------------------------+                     | AgentRequest
+| VoicePipeline           +---------------------+ TtsRequest
+| ASR / Agent stream      |
+| sentence / TTS streaming|
+| orchestration           |
++-----------+-------------+
+            |
+            | TTS audio refs
+            v
++-------------------------+
+| cloud_new.audio         |
+| normalize_tts_audio     |
+| StreamingPcmResampler   |
++-----------+-------------+
+            |
+            | NormalizedAudio
+            v
++-------------------------+
+| VoicePipeline           |
+| PipelineAudioChunk      |
+| reply_text callback     |
++-----------+-------------+
+            |
+            v
++-------------------------+
+| Device                  |
+| ai-session JSON / binary|
+| audio playback          |
++-------------------------+
+```
+
+## 2. ASR
+
+`transcribe_audio(audio)` 负责把一段设备音频转为可进入控制路由或 Agent 的文本。
+
+规则：
+
+- 输入为 `AudioTurnInput`。
+- `AudioTurnInput.upload` 必须包含音频格式、采样率、声道、位深、实际字节数和时长等元数据。
+- `VoicePipeline` 使用 `AudioUploadInfo` 构造 `AsrAudioMetadata`。
+- ASR 返回文本会先 `strip()`。
+- ASR 空文本抛 `PipelineError(code="audio_empty_transcript")`。
+- ASR 把咳嗽、语气声、单个 ASCII 字母等噪声误识别为文本时，抛 `PipelineError(code="audio_noise_transcript")`。
+- `stop / cancel / bye / goodbye / 再见 / 拜拜 / 停下` 等控制词不能被噪声过滤误杀。
+- ASR provider busy 保留 `asr_provider_busy`。
+- 其他 ASR provider 错误映射为 `asr_failed`。
+
+## 3. Pre-Agent Router 边界
+
+`pre_agent_router` 是进入 Agent 前的文本控制路由，通常由 `DeviceSession` 在拿到 ASR final 后调用。
+
+它识别：
+
+- `empty`：空文本，不进入 Agent。
+- `stop`：停止/取消短句。
+- `end_session`：拜拜、再见、退出等结束会话文本。
+- `device_action`：上一首、下一首、音量、暂停等设备动作提示。
+- `normal`：普通用户输入，继续进入 Agent。
+
+规则：
+
+- stop 只对短句宽松命中。
+- “不要停下”“别停止”“等会再停下”等否定句不能误触发 cancel。
+- 较长普通句包含“停”也不能误触发 cancel。
+- `agent_hint` 只作为本轮轻量提示传给 Agent，不在 pipeline 内保存长期偏好。
+- `VoicePipeline.run_text_turn()` 接收上层传入的 `agent_hint`，但不自行判断 stop/end/device_action。
+
+## 4. Agent / TTS streaming
+
+`run_text_turn(..., send_chunk)` 负责把有效用户文本转换为一轮回复音频。
+
+规则：
+
+- `AgentRequest` 必须携带 `device_id / session_id / turn_id / agent_session_key / trace_id`。
+- `agent_session_key` 只传给 Agent provider，不能进入 `PipelineAudioChunk`，也不能下发设备。
+- `AgentRequest.agent_hint` 会合并业务 hint 和短句输出约束。
+- Agent `delta` 到来后追加到句子 buffer。
+- 只按句末标点 `。！？!?` 触发句子 ready。
+- 逗号、顿号、冒号和小数点不触发 TTS，避免短回复和天气数值被切碎。
+- Agent `done` 时 flush 剩余可播文本。
+- 句子进入 TTS 前先调用 `send_reply_text(sentence, kind, chunk_index)`。
+- 每句调用 `TtsClient.stream_synthesize()`。
+- TTS request 使用 `TtsOutputConfig(mode="bytes", preferred_format="raw")`。
+- TTS raw PCM 通过 `_normalize_tts_stream()` 增量转为设备 PCM。
+- 每个归一化 PCM 片段都会生成 `PipelineAudioChunk` 并立即调用 `send_chunk`。
+- 没有任何可合成文本时，抛 `PipelineError(code="agent_empty_reply")`。
+- TTS provider busy 保留 `tts_provider_busy`。
+- 其他 TTS provider 错误映射为 `tts_failed`。
+- 音频归一化失败映射为 `audio_normalize_failed`。
+
+当前 Agent 输出约束：
+
+```text
+请用自然口语短句回答。
+优先一到两句，每句10到20个汉字。
+仅使用3500常用汉字、常见口语地名设备字和常见标点。
+数字请改用中文数字表达。
+不要输出表情符号、英文、阿拉伯数字和生僻字。
+```
+
+## 5. TTS 音频归一化
+
+`_normalize_tts_stream(audio_refs)` 把 provider TTS 输出转换成设备 PCM。
+
+规则：
+
+- 如果 provider 输出 `pcm / pcm_s16le / s16le / raw`：
+  - 默认来源采样率为 provider 返回值，缺省为 `32000`。
+  - 默认来源声道为 provider 返回值，缺省为 `1`。
+  - 如果来源格式、采样率、声道、增益已经匹配目标设备格式，则每个 PCM chunk 直接经 `normalize_tts_audio()` 包装后输出。
+  - 如果不匹配，则使用 `StreamingPcmResampler` 增量重采样为目标 PCM。
+- 如果 provider 输出非 raw 格式：
+  - 当前作为 one-shot fallback。
+  - 每个完整 `TtsAudioRef` 独立调用 `normalize_tts_audio()`。
+- provider 返回空 stream 或空 PCM 时，最终抛 `PipelineError(code="audio_normalize_failed")`。
+
+## 6. wake greeting
+
+`run_wake_turn(..., send_chunk)` 复用 `run_text_turn()`：
+
+- `user_text` 使用 `VoicePipelineConfig.warmup_user_text`。
+- `kind` 固定为 `wake_greeting`。
+- `agent_hint` 要求“用户刚刚唤醒设备，请用一句简短问候回应。”
+- 可选 `send_reply_text` 仍按“文本先于 PCM”的顺序执行。
+
+## 7. send_chunk 契约
+
+`send_chunk` 是 app 层传入的最小音频发送回调。
+
+规则：
+
+- 参数只允许是 `PipelineAudioChunk`。
+- `PipelineAudioChunk` 包含 `kind / text / chunk_index / pcm_bytes / audio_format / sample_rate / channels / bits_per_sample / duration_ms`。
+- 同一句 TTS streaming 可能产生多个相同 `chunk_index` 的 `PipelineAudioChunk`，每个 chunk 是该句的一段 PCM。
+- `PipelineAudioChunk` 不携带 `agent_session_key`。
+- `VoicePipeline` 不知道回调内部是否发送 JSON 或 binary。
+- `DeviceSession` 负责在回调中检查 session/turn 是否仍有效。
+- `send_chunk` 抛异常时，本轮 pipeline 失败。
+
+## 8. cancel 与 timeout 归属
+
+取消是 best-effort：
+
+- `DeviceSession` 调用 `set_cancel_requested(True)`。
+- 下一次 `run_text_turn()` 开始时重置 cancel 标志。
+- `VoicePipeline` 在 Agent stream 事件后、每句 TTS 前、TTS streaming chunk 后、send 前检查取消标志。
+- 已进入 provider 推理的请求不强杀。
+- 取消后抛 `PipelineError(code="turn_cancelled")`。
+
+Timeout 不归 `VoicePipeline` 维护：
+
+- `input_audio_idle_timeout` 由 app 层维护。
+- `no_voice_timeout` 由 `DeviceSession` 维护。
+- 设备播放/接收 watchdog 由设备侧维护。
+
+这样避免设备、app、pipeline 三处同时清理同一轮状态。
+
+## 9. 测试要求
+
+默认使用 fake ASR / Agent / TTS，不依赖真实 provider。
+
+必须覆盖：
+
+- ASR request 构造。
+- 空 transcript。
+- 噪声 transcript。
+- 控制词不被噪声过滤误杀。
+- Agent request 携带短句输出约束。
+- 上层 route hint 能合并进 Agent hint。
+- Agent delta 按句末标点切句。
+- Agent done flush。
+- `reply_text` 先于 PCM chunk。
+- TTS 使用 `stream_synthesize()`，输出 preferred format 为 `raw`。
+- TTS raw PCM streaming 归一化。
+- TTS provider busy / ASR provider busy 错误码保留。
+- ASR / Agent / TTS provider error 映射。
+- normalize 失败。
+- wake greeting。
+- cancel requested。
+- `agent_session_key` 不出现在 `PipelineAudioChunk`。
+
+真实 provider 可用性必须单独 smoke，不用 fake 结果替代。

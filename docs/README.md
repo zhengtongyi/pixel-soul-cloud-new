@@ -22,7 +22,8 @@
 | [WebSocket 协议](protocol.md) | 设备与 gateway 的消息、状态机和音频格式约定。 |
 | [Provider 说明](providers.md) | ASR / Agent / TTS provider 支持矩阵和配置入口。 |
 | [测试说明](testing.md) | unittest、mock 测试、real smoke 和场景记录规则。 |
-| [ADR 0001](adr/0001-streaming-audio-plane.md) | 流式主路径按双向连续 PCM 音频流收敛的协议决策。 |
+| [ADR 0001](adr/0001-streaming-audio-plane.md) | 历史流式音频决策，已被 ADR 0002 取代。 |
+| [ADR 0002](adr/0002-ai-session-ws-1.md) | 当前外部设备协议收敛为 `ai-session-ws/1` 的决策。 |
 
 ## 归档文档
 

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import inspect
+import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Awaitable
 from typing import Protocol
 
 from cloud_new.app.device_session import DeviceAudioConfig, DeviceAudioStreamConfig, DeviceSession
+from cloud_new.app.protocol_errors import ProtocolFrameError
 
 
 _INPUT_AUDIO_FORMATS = {"pcm_s16le", "wav"}
@@ -16,6 +18,8 @@ _CHANNELS = {1}
 _BITS_PER_SAMPLE = {16}
 _MIN_GAIN_DB = -24
 _MAX_GAIN_DB = 24
+_PROTOCOL_VERSION = "ai-session-ws/1"
+_LOG = logging.getLogger(__name__)
 
 
 class GatewayWebSocket(Protocol):
@@ -49,14 +53,21 @@ StartupHook = Callable[[], Awaitable[None] | None]
 
 
 @dataclass(frozen=True)
-class _ConnectInfo:
+class _SessionStartInfo:
     payload: dict[str, object]
     device_id: str
     audio_config: DeviceAudioConfig
 
 
+class _GatewayProtocolError(ValueError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
 class Gateway:
-    """Cloud 设备入口：只处理 connect，随后把连接交给 DeviceSession。"""
+    """Cloud 设备入口：只处理 session_start，随后把连接交给 DeviceSession。"""
 
     def __init__(
         self,
@@ -85,31 +96,32 @@ class Gateway:
         """接收一个新连接；普通业务消息不在 Gateway 层处理。"""
         session: DeviceSession | None = None
         try:
-            # 阶段 1：只读取第一条 connect，校验失败直接关闭连接。
-            connect = await self._read_connect(ws)
-            if connect is None:
+            # 阶段 1：只读取第一条 session_start，校验失败直接关闭连接。
+            session_start = await self._read_session_start(ws)
+            if session_start is None:
                 return
 
             # 阶段 2：先创建新 session；创建失败时保留旧连接继续服务。
             try:
                 session = self._device_session_factory(
-                    device_id=connect.device_id,
+                    device_id=session_start.device_id,
                     transport=ws,
-                    audio_config=connect.audio_config,
+                    audio_config=session_start.audio_config,
                     idle_timeout_s=self._idle_timeout_s,
                 )
-            except Exception as exc:
-                await _send_gateway_error(ws, "session_create_failed", str(exc))
+            except Exception:
+                _LOG.exception("failed to create device session")
+                await _send_gateway_protocol_error(ws, "session_create_failed", "session create failed")
                 return
 
             # 阶段 3：新 session 可用后，再关闭并替换同 device_id 旧连接。
-            old_session = self.sessions.get(connect.device_id)
+            old_session = self.sessions.get(session_start.device_id)
             if old_session is not None:
                 await old_session.close(reason="session_replaced")
-            self.sessions[connect.device_id] = session
+            self.sessions[session_start.device_id] = session
 
             # 阶段 4：DeviceSession 接管连接，Gateway 等待其自然结束。
-            await session.run(connect.payload)
+            await session.run(session_start.payload)
         finally:
             if session is None:
                 await ws.close()
@@ -117,38 +129,67 @@ class Gateway:
             if self.sessions.get(session.device_id) is session:
                 self.sessions.pop(session.device_id, None)
 
-    async def _read_connect(self, ws: GatewayWebSocket) -> _ConnectInfo | None:
+    async def _read_session_start(self, ws: GatewayWebSocket) -> _SessionStartInfo | None:
         try:
             payload = await ws.recv_json()
-            connect = _parse_connect(payload)
+            session_start = _parse_session_start_frame(payload)
+        except ProtocolFrameError as exc:
+            await _send_gateway_protocol_error(ws, exc.code, exc.message)
+            return None
         except (EOFError, ConnectionError):
-            await _send_gateway_error(ws, "invalid_connect", "connect message is required")
+            await _send_gateway_protocol_error(ws, "expected_session_start", "session_start message is required")
             return None
-        except ValueError as exc:
-            await _send_gateway_error(ws, "invalid_connect", str(exc))
+        except _GatewayProtocolError as exc:
+            await _send_gateway_protocol_error(ws, exc.code, exc.message)
             return None
-        return connect
+        return session_start
 
 
-def _parse_connect(payload: object) -> _ConnectInfo:
+def _parse_session_start_frame(payload: object) -> _SessionStartInfo:
     if not isinstance(payload, dict):
-        raise ValueError("first message must be a JSON object")
-    if payload.get("type") != "connect":
-        raise ValueError("first message must be connect")
+        raise _GatewayProtocolError("invalid_json", "first message must be a JSON object")
+    if payload.get("type") != "session_start":
+        raise _GatewayProtocolError("expected_session_start", "first message must be session_start")
+    return _parse_session_start_payload(payload)
 
-    device_id = _required_device_id(payload)
-    input_audio_config = _parse_stream_config(
-        payload.get("input_audio_config"),
-        allowed_formats=_INPUT_AUDIO_FORMATS,
-        payload_name="input_audio_config",
-    )
-    output_audio_config = _parse_stream_config(
-        payload.get("output_audio_config"),
-        allowed_formats=_OUTPUT_AUDIO_FORMATS,
-        payload_name="output_audio_config",
-    )
+
+def _parse_session_start_payload(payload: dict[object, object]) -> _SessionStartInfo:
+    try:
+        protocol_version = _required_str(payload, "protocol_version")
+    except ValueError as exc:
+        raise _GatewayProtocolError("unsupported_protocol_version", str(exc)) from exc
+    if protocol_version != _PROTOCOL_VERSION:
+        raise _GatewayProtocolError("unsupported_protocol_version", "unsupported protocol_version")
+
+    try:
+        client_id = _required_str(payload, "client_id")
+    except ValueError as exc:
+        raise _GatewayProtocolError("invalid_session_start", str(exc)) from exc
+    try:
+        input_audio_config = _parse_media_config(
+            payload.get("input_media_config"),
+            allowed_formats=_INPUT_AUDIO_FORMATS,
+            payload_name="input_media_config",
+        )
+        output_audio_config = _parse_media_config(
+            payload.get("output_media_config"),
+            allowed_formats=_OUTPUT_AUDIO_FORMATS,
+            payload_name="output_media_config",
+        )
+    except ValueError as exc:
+        raise _GatewayProtocolError("invalid_session_start", str(exc)) from exc
     audio_config = DeviceAudioConfig(input=input_audio_config, output=output_audio_config)
-    return _ConnectInfo(payload=payload, device_id=device_id, audio_config=audio_config)
+    # ai-session-ws/1 exposes client_id; DeviceSession keeps the historical internal name device_id.
+    return _SessionStartInfo(payload=dict(payload), device_id=client_id, audio_config=audio_config)
+
+
+def _parse_media_config(payload: object, *, allowed_formats: set[str], payload_name: str) -> DeviceAudioStreamConfig:
+    if not isinstance(payload, dict):
+        raise ValueError(f"{payload_name} must be a JSON object")
+    media_type = payload.get("media_type")
+    if media_type != "audio":
+        raise ValueError(f"{payload_name}.media_type must be audio")
+    return _parse_stream_config(payload, allowed_formats=allowed_formats, payload_name=payload_name)
 
 
 def _parse_stream_config(payload: object, *, allowed_formats: set[str], payload_name: str) -> DeviceAudioStreamConfig:
@@ -166,21 +207,6 @@ def _parse_stream_config(payload: object, *, allowed_formats: set[str], payload_
         bits_per_sample=_required_int_in(payload, "bits_per_sample", _BITS_PER_SAMPLE),
         gain_db=_optional_int_range(payload, "gain_db", _MIN_GAIN_DB, _MAX_GAIN_DB, default=0),
     )
-
-
-def _required_device_id(payload: dict[object, object]) -> str:
-    device_id = _required_str(payload, "device_id")
-    if not _is_device_mac_id(device_id):
-        raise ValueError("device_id must match device_aabbccddeeff")
-    return device_id
-
-
-def _is_device_mac_id(value: str) -> bool:
-    prefix = "device_"
-    if not value.startswith(prefix):
-        return False
-    mac = value[len(prefix) :]
-    return len(mac) == 12 and all(char in "0123456789abcdef" for char in mac)
 
 
 def _required_str(payload: dict[object, object], name: str) -> str:
@@ -205,5 +231,14 @@ def _optional_int_range(payload: dict[object, object], name: str, min_value: int
     return value
 
 
-async def _send_gateway_error(ws: GatewayWebSocket, code: str, message: str) -> None:
-    await ws.send_json({"type": "error", "code": code, "message": message})
+async def _send_gateway_protocol_error(ws: GatewayWebSocket, code: str, message: str) -> None:
+    await ws.send_json(
+        {
+            "type": "error",
+            "code": code,
+            "message": message,
+            "retryable": False,
+            "scope": "connection",
+        }
+    )
+    await ws.send_json({"type": "session_close", "reason": "protocol_error"})

@@ -12,13 +12,13 @@ from cloud_new.tests.app.test_app_integration import (
     FakeAgentClient,
     FakeAsrClient,
     FakeGatewayWebSocket,
+    FakeStreamingAsrFactory,
     FakeTtsClient,
-    audio_metadata,
-    connect_payload,
-    disconnect_reasons,
     error_codes,
-    hello_payload,
     json_types,
+    session_close_reasons,
+    session_start_payload,
+    wait_for_session_start_ack,
     wait_until,
 )
 from cloud_new.tests.recording import ScenarioRecorder, now_ms
@@ -59,50 +59,47 @@ class AppScenarioRecordTests(unittest.IsolatedAsyncioTestCase):
 
     async def _connect_only(self) -> dict[str, object]:
         gateway = create_gateway(asr_client=FakeAsrClient(transcript="unused"), agent_client=FakeAgentClient(deltas=[]), tts_client=FakeTtsClient())
-        ws = FakeGatewayWebSocket([connect_payload()])
+        ws = FakeGatewayWebSocket([session_start_payload()])
 
         running = asyncio.create_task(gateway.handle_device_ws(ws))
-        await wait_until(lambda: json_types(ws) == ["connect_ack"])
+        await wait_for_session_start_ack(ws)
         await ws.close()
         await running
 
-        return _result(ws, gateway_sessions=len(gateway.sessions), assertions=["connect_ack", "session_cleaned"])
+        return _result(ws, gateway_sessions=len(gateway.sessions), assertions=["session_start_ack", "session_cleaned"])
 
     async def _control_only(self) -> dict[str, object]:
         asr = FakeAsrClient(transcript="停下")
         agent = FakeAgentClient(deltas=["should not run"])
         tts = FakeTtsClient()
-        gateway = create_gateway(asr_client=asr, agent_client=agent, tts_client=tts)
-        ws = FakeGatewayWebSocket([connect_payload()])
+        gateway = create_gateway(asr_client=asr, agent_client=agent, tts_client=tts, streaming_asr_factory=FakeStreamingAsrFactory(["停下"]))
+        ws = FakeGatewayWebSocket([session_start_payload()])
 
         running = asyncio.create_task(gateway.handle_device_ws(ws))
-        await _start_session(ws)
-        ws.push_json(audio_metadata(trace_id="control"))
+        session_id = await _start_session(ws)
         ws.push_binary(b"\x00\x00")
-        await wait_until(lambda: any(payload.get("event") == "device_control" for payload in ws.sent_json))
-        ws.push_json({"type": "end"})
+        await wait_until(lambda: any(payload.get("type") == "turn_done" for payload in ws.sent_json))
+        ws.push_json({"type": "session_close", "session_id": session_id, "reason": "client_request"})
         await running
 
         self.assertEqual(agent.stream_requests, [])
         self.assertEqual(tts.requests, [])
-        return _result(ws, agent_called=False, tts_called=False, assertions=["device_control", "no_agent", "no_tts"])
+        return _result(ws, agent_called=False, tts_called=False, assertions=["turn_done", "no_agent", "no_tts"])
 
     async def _voice_busy(self) -> dict[str, object]:
         asr = FakeAsrClient(transcript="你好")
         agent = FakeAgentClient(deltas=["收到，马上来。"])
         tts = BlockingTtsClient()
-        gateway = create_gateway(asr_client=asr, agent_client=agent, tts_client=tts)
-        ws = FakeGatewayWebSocket([connect_payload()])
+        gateway = create_gateway(asr_client=asr, agent_client=agent, tts_client=tts, streaming_asr_factory=FakeStreamingAsrFactory(["你好"]))
+        ws = FakeGatewayWebSocket([session_start_payload()])
 
         running = asyncio.create_task(gateway.handle_device_ws(ws))
-        await _start_session(ws)
-        ws.push_json(audio_metadata(trace_id="first"))
+        session_id = await _start_session(ws)
         ws.push_binary(b"\x00\x00")
         await wait_until(lambda: tts.started.is_set())
-        ws.push_json(audio_metadata(trace_id="second", turn_id="turn_app_2"))
-        ws.push_binary(b"\x00\x00")
-        await wait_until(lambda: "voice_pipeline_busy" in error_codes(ws))
-        ws.push_json({"type": "end"})
+        ws.push_json({"type": "wake_start", "session_id": session_id, "trace_id": "second", "cold_start_warmup": True})
+        await wait_until(lambda: "server_busy" in error_codes(ws))
+        ws.push_json({"type": "session_close", "session_id": session_id, "reason": "client_request"})
         await running
 
         return _result(ws, asr_calls=len(asr.requests), agent_calls=len(agent.stream_requests), tts_cancelled=tts.cancelled)
@@ -111,15 +108,14 @@ class AppScenarioRecordTests(unittest.IsolatedAsyncioTestCase):
         asr = FakeAsrClient(transcript="你好")
         agent = FakeAgentClient(deltas=["收到，马上来。"])
         tts = BlockingTtsClient()
-        gateway = create_gateway(asr_client=asr, agent_client=agent, tts_client=tts)
-        ws = FakeGatewayWebSocket([connect_payload()])
+        gateway = create_gateway(asr_client=asr, agent_client=agent, tts_client=tts, streaming_asr_factory=FakeStreamingAsrFactory(["你好"]))
+        ws = FakeGatewayWebSocket([session_start_payload()])
 
         running = asyncio.create_task(gateway.handle_device_ws(ws))
-        await _start_session(ws)
-        ws.push_json(audio_metadata(trace_id="turn"))
+        session_id = await _start_session(ws)
         ws.push_binary(b"\x00\x00")
         await wait_until(lambda: tts.started.is_set())
-        ws.push_json({"type": "end", "trace_id": "end"})
+        ws.push_json({"type": "session_close", "session_id": session_id, "trace_id": "end", "reason": "client_request"})
         await running
 
         return _result(ws, tts_cancelled=tts.cancelled, assertions=["end_closes_session", "worker_cancelled"])
@@ -131,20 +127,20 @@ class AppScenarioRecordTests(unittest.IsolatedAsyncioTestCase):
             tts_client=FakeTtsClient(),
             idle_timeout_s=0.01,
         )
-        ws = FakeGatewayWebSocket([connect_payload()])
+        ws = FakeGatewayWebSocket([session_start_payload()])
 
         await gateway.handle_device_ws(ws)
 
         return _result(
             ws,
             gateway_sessions=len(gateway.sessions),
-            disconnect_reasons=disconnect_reasons(ws),
-            assertions=["idle_timeout_disconnect", "session_cleaned"],
+            session_close_reasons=session_close_reasons(ws),
+            assertions=["input_audio_idle_timeout", "session_cleaned"],
         )
 
     async def _disconnect_after_hello(self) -> dict[str, object]:
         gateway = create_gateway(asr_client=FakeAsrClient(transcript="unused"), agent_client=FakeAgentClient(deltas=[]), tts_client=FakeTtsClient())
-        ws = FakeGatewayWebSocket([connect_payload()])
+        ws = FakeGatewayWebSocket([session_start_payload()])
 
         running = asyncio.create_task(gateway.handle_device_ws(ws))
         await _start_session(ws)
@@ -155,13 +151,13 @@ class AppScenarioRecordTests(unittest.IsolatedAsyncioTestCase):
 
     async def _same_device_replacement(self) -> dict[str, object]:
         gateway = create_gateway(asr_client=FakeAsrClient(transcript="unused"), agent_client=FakeAgentClient(deltas=[]), tts_client=FakeTtsClient())
-        ws1 = FakeGatewayWebSocket([connect_payload()])
-        ws2 = FakeGatewayWebSocket([connect_payload()])
+        ws1 = FakeGatewayWebSocket([session_start_payload()])
+        ws2 = FakeGatewayWebSocket([session_start_payload()])
 
         first = asyncio.create_task(gateway.handle_device_ws(ws1))
-        await wait_until(lambda: json_types(ws1) == ["connect_ack"])
+        await wait_for_session_start_ack(ws1)
         second = asyncio.create_task(gateway.handle_device_ws(ws2))
-        await wait_until(lambda: ws1.closed and json_types(ws2) == ["connect_ack"])
+        await wait_until(lambda: ws1.closed and json_types(ws2) == ["session_start_ack"])
         await ws2.close()
         await asyncio.gather(first, second)
 
@@ -220,10 +216,8 @@ async def _record_scenario(scenario_id: str, runner: Callable[[], object]) -> No
         raise error
 
 
-async def _start_session(ws: FakeGatewayWebSocket) -> None:
-    await wait_until(lambda: json_types(ws) == ["connect_ack"])
-    ws.push_json(hello_payload(cold_start_warmup=False))
-    await wait_until(lambda: any(payload.get("event") == "session_started" for payload in ws.sent_json))
+async def _start_session(ws: FakeGatewayWebSocket) -> str:
+    return await wait_for_session_start_ack(ws)
 
 
 def _result(ws: FakeGatewayWebSocket, **extra: object) -> dict[str, object]:

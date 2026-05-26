@@ -50,15 +50,15 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second._pipeline._config.target_sample_rate, 24000)
         self.assertEqual(second._pipeline._config.target_gain_db, 6)
 
-    async def test_create_gateway_handles_connect_with_factory_session(self) -> None:
+    async def test_create_gateway_handles_session_start_with_factory_session(self) -> None:
         gateway = create_gateway(asr_client=object(), agent_client=object(), tts_client=object(), idle_timeout_s=0.01)
-        ws = FakeGatewayWebSocket([connect_payload()])
+        ws = FakeGatewayWebSocket([session_start_payload()])
 
         await gateway.handle_device_ws(ws)
 
         self.assertIsInstance(gateway, Gateway)
-        self.assertEqual(ws.sent_json[0]["type"], "connect_ack")
-        self.assertEqual(ws.sent_json[0]["device_id"], "device_aabbccddeeff")
+        self.assertEqual(ws.sent_json[0]["type"], "session_start_ack")
+        self.assertEqual(ws.sent_json[0]["client_id"], "device_aabbccddeeff")
         self.assertTrue(ws.closed)
         self.assertEqual(gateway.sessions, {})
 
@@ -75,6 +75,16 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
         await gateway.start()
 
         self.assertEqual(calls, ["started"])
+
+    async def test_create_gateway_defaults_idle_timeout_to_45_seconds(self) -> None:
+        gateway = create_gateway(asr_client=object(), agent_client=object(), tts_client=object())
+
+        self.assertEqual(gateway._idle_timeout_s, 45.0)
+
+    async def test_create_gateway_allows_explicit_none_idle_timeout(self) -> None:
+        gateway = create_gateway(asr_client=object(), agent_client=object(), tts_client=object(), idle_timeout_s=None)
+
+        self.assertIsNone(gateway._idle_timeout_s)
 
     async def test_create_gateway_from_config_files_uses_existing_client_factories(self) -> None:
         asr_client = object()
@@ -111,6 +121,26 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(session._pipeline._asr_client, asr_client)
         self.assertIs(session._pipeline._agent_client, agent_client)
         self.assertIs(session._pipeline._tts_client, tts_client)
+
+    async def test_create_gateway_from_config_files_defaults_idle_timeout_to_45_seconds(self) -> None:
+        with (
+            patch("cloud_new.app.factory.create_asr_client_from_config_file", return_value=object()),
+            patch("cloud_new.app.factory.create_agent_client_from_config_file", return_value=object()),
+            patch("cloud_new.app.factory.create_tts_client_from_config_file", return_value=object()),
+        ):
+            gateway = create_gateway_from_config_files()
+
+        self.assertEqual(gateway._idle_timeout_s, 45.0)
+
+    async def test_create_gateway_from_config_files_allows_explicit_none_idle_timeout(self) -> None:
+        with (
+            patch("cloud_new.app.factory.create_asr_client_from_config_file", return_value=object()),
+            patch("cloud_new.app.factory.create_agent_client_from_config_file", return_value=object()),
+            patch("cloud_new.app.factory.create_tts_client_from_config_file", return_value=object()),
+        ):
+            gateway = create_gateway_from_config_files(idle_timeout_s=None)
+
+        self.assertIsNone(gateway._idle_timeout_s)
 
     async def test_create_gateway_from_config_files_enables_streaming_asr_factory(self) -> None:
         asr_client = object()
@@ -170,17 +200,20 @@ class FakeGatewayWebSocket:
         self.closed = True
 
 
-def connect_payload() -> dict[str, object]:
+def session_start_payload() -> dict[str, object]:
     return {
-        "type": "connect",
-        "device_id": "device_aabbccddeeff",
-        "input_audio_config": {
+        "type": "session_start",
+        "protocol_version": "ai-session-ws/1",
+        "client_id": "device_aabbccddeeff",
+        "input_media_config": {
+            "media_type": "audio",
             "format": "pcm_s16le",
             "sample_rate": 16000,
             "channels": 1,
             "bits_per_sample": 16,
         },
-        "output_audio_config": {
+        "output_media_config": {
+            "media_type": "audio",
             "format": "pcm_s16le",
             "sample_rate": 16000,
             "channels": 1,

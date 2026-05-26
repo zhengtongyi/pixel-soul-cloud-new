@@ -95,7 +95,7 @@ ws://0.0.0.0:8765
 ```bash
 export CLOUD_NEW_HOST=0.0.0.0
 export CLOUD_NEW_PORT=8765
-export CLOUD_NEW_IDLE_TIMEOUT_S=60
+export CLOUD_NEW_IDLE_TIMEOUT_S=45
 ```
 
 ## Docker Compose（可选）
@@ -115,30 +115,29 @@ Docker Compose 只启动 gateway。默认 Docker 配置通过 `host.docker.inter
 
 ```text
 1. 建立 WebSocket 连接
-2. 发送 connect JSON
-3. 接收 connect_ack
-4. 发送 hello JSON
-5. 接收 hello_ack 和可能的问候 reply_text / binary PCM
-6. 发送 audio_stream_start JSON
-7. 持续发送 binary PCM
-8. 接收 asr_partial / asr_final / reply_text event
-9. 接收连续 binary PCM 并播放
-10. 接收 turn_done event
-11. 继续下一轮 stream，或发送 cancel/end
+2. 发送 session_start JSON
+3. 接收 session_start_ack
+4. 可选发送 wake_start JSON，通知本地 WakeNet 已触发
+5. 持续发送 binary input audio
+6. 接收 turn_new
+7. 接收 output_text
+8. 接收连续 binary output audio 并播放
+9. 接收 turn_done
+10. 继续持续上行下一轮音频，或发送 session_close
 ```
 
 完整字段见 [WebSocket 协议](protocol.md)。
 
 ## 设备侧注意事项
 
-- `device_id` 必须形如 `device_aabbccddeeff`。
-- `connect` 是连接身份确认，不等于 AI session 开始。
-- `hello` 创建 active session。
-- `audio_stream_start` 后的 binary 音频按 `connect.input_audio_config` 解释。
-- 下行 `reply_text` 只更新文本展示；下行音频是独立连续 binary PCM。
-- 旧 `audio` + binary 和 `audio_chunk` + binary 仍保留为回滚路径。
-- `cancel` 只取消当前 voice job，不结束 active session。
-- `end` 结束 active session。
+- `client_id` 是设备或客户端身份，建议保持稳定。
+- `session_start_ack.accepted=true` 表示 AI session active。
+- `wake_start` 没有 ACK，不创建 turn，也不是 binary PCM 的前置条件。
+- `wake_start` 发送失败后设备不要继续盲目上传本次 PCM，应按 session 错误策略处理。
+- session active 后的 binary 音频按 `session_start_ack.input_media_config` 解释。
+- 下行 `output_text` 只更新文本展示；下行音频是独立连续 binary PCM。
+- 收到新 `turn_new` 时，设备应把旧 output context 视为已被隐式替换。
+- `session_close` 结束 session；BOOT 后长期无 WakeNet 收到 `input_audio_idle_timeout` 是正常收口。
 
 ## 音频格式
 
@@ -150,7 +149,7 @@ Docker Compose 只启动 gateway。默认 Docker 配置通过 `host.docker.inter
 | 声道 | `1` |
 | 位深 | `16` |
 
-设备应按 `connect_ack.output_audio_config` 播放下行独立 binary PCM；主路径不再依赖 `audio_chunk` 元数据决定播放格式。
+设备应按 `session_start_ack.output_media_config` 播放下行独立 binary PCM；主路径不依赖 `audio_chunk` 元数据决定播放格式。
 
 ## 下一步
 

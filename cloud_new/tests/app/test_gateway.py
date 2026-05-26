@@ -8,24 +8,24 @@ from cloud_new.app import DeviceAudioConfig, Gateway
 
 
 class GatewayAppTests(unittest.IsolatedAsyncioTestCase):
-    async def test_valid_connect_creates_session_and_cleans_up_after_run(self) -> None:
+    async def test_valid_session_start_creates_session_and_cleans_up_after_run(self) -> None:
         factory = FakeSessionFactory()
-        ws = FakeGatewayWebSocket([connect_payload()])
+        ws = FakeGatewayWebSocket([session_start_payload()])
         gateway = Gateway(device_session_factory=factory)
 
         await gateway.handle_device_ws(ws)
 
         self.assertEqual(factory.created_device_ids, ["device_aabbccddeeff"])
-        self.assertEqual(factory.sessions[0].run_payloads, [connect_payload()])
+        self.assertEqual(factory.sessions[0].run_payloads, [session_start_payload()])
         self.assertEqual(factory.sessions[0].audio_config, DeviceAudioConfig())
         self.assertEqual(gateway.sessions, {})
         self.assertFalse(ws.closed)
 
-    async def test_valid_connect_accepts_24000hz_audio(self) -> None:
+    async def test_valid_session_start_accepts_24000hz_audio(self) -> None:
         factory = FakeSessionFactory()
-        payload = connect_payload()
-        payload["input_audio_config"] = {**input_audio_config(), "sample_rate": 24000}
-        payload["output_audio_config"] = {**output_audio_config(), "gain_db": 6}
+        payload = session_start_payload()
+        payload["input_media_config"] = {**input_media_config(), "sample_rate": 24000}
+        payload["output_media_config"] = {**output_media_config(), "gain_db": 6}
         ws = FakeGatewayWebSocket([payload])
         gateway = Gateway(device_session_factory=factory)
 
@@ -38,26 +38,25 @@ class GatewayAppTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_first_message_sends_error_and_closes(self) -> None:
         cases = [
-            "not-dict",
-            {"type": "hello", "device_id": "device_aabbccddeeff"},
-            {"type": "connect", "device_id": ""},
-            {"type": "connect", "device_id": "dev", **split_audio_config()},
-            {"type": "connect", "device_id": "device_AABBCCDDEEFF", **split_audio_config()},
-            {"type": "connect", "device_id": "device_aabbccddeezz", **split_audio_config()},
-            {"type": "connect", "device_id": "device_aabbccddeeff"},
-            {"type": "connect", "device_id": "device_aabbccddeeff", "audio_config": input_audio_config()},
-            {"type": "connect", "device_id": "device_aabbccddeeff", "input_audio_config": {"format": "mp3"}, "output_audio_config": output_audio_config()},
-            {"type": "connect", "device_id": "device_aabbccddeeff", "input_audio_config": input_audio_config(), "output_audio_config": {**output_audio_config(), "format": "wav"}},
-            {"type": "connect", "device_id": "device_aabbccddeeff", "input_audio_config": {**input_audio_config(), "sample_rate": True}, "output_audio_config": output_audio_config()},
-            {"type": "connect", "device_id": "device_aabbccddeeff", "input_audio_config": {**input_audio_config(), "sample_rate": 44100}, "output_audio_config": output_audio_config()},
-            {"type": "connect", "device_id": "device_aabbccddeeff", "input_audio_config": {**input_audio_config(), "channels": 0}, "output_audio_config": output_audio_config()},
-            {"type": "connect", "device_id": "device_aabbccddeeff", "input_audio_config": {**input_audio_config(), "channels": 2}, "output_audio_config": output_audio_config()},
-            {"type": "connect", "device_id": "device_aabbccddeeff", "input_audio_config": {**input_audio_config(), "bits_per_sample": 24}, "output_audio_config": output_audio_config()},
-            {"type": "connect", "device_id": "device_aabbccddeeff", "input_audio_config": input_audio_config(), "output_audio_config": {**output_audio_config(), "gain_db": 25}},
-            {"type": "connect", "device_id": "device_aabbccddeeff", "input_audio_config": input_audio_config(), "output_audio_config": {**output_audio_config(), "gain_db": True}},
+            ("not-dict", "invalid_json"),
+            ({"type": "hello", "client_id": "device_aabbccddeeff"}, "expected_session_start"),
+            ({"type": "connect", "device_id": "device_aabbccddeeff", **legacy_split_audio_config()}, "expected_session_start"),
+            ({"type": "session_start", "client_id": "device_aabbccddeeff", **split_media_config()}, "unsupported_protocol_version"),
+            ({**session_start_payload(), "protocol_version": "old"}, "unsupported_protocol_version"),
+            ({**session_start_payload(), "client_id": ""}, "invalid_session_start"),
+            ({"type": "session_start", "protocol_version": "ai-session-ws/1", "client_id": "device_aabbccddeeff"}, "invalid_session_start"),
+            ({**session_start_payload(), "input_media_config": {"media_type": "audio", "format": "mp3"}, "output_media_config": output_media_config()}, "invalid_session_start"),
+            ({**session_start_payload(), "input_media_config": input_media_config(), "output_media_config": {**output_media_config(), "format": "wav"}}, "invalid_session_start"),
+            ({**session_start_payload(), "input_media_config": {**input_media_config(), "sample_rate": True}}, "invalid_session_start"),
+            ({**session_start_payload(), "input_media_config": {**input_media_config(), "sample_rate": 44100}}, "invalid_session_start"),
+            ({**session_start_payload(), "input_media_config": {**input_media_config(), "channels": 0}}, "invalid_session_start"),
+            ({**session_start_payload(), "input_media_config": {**input_media_config(), "channels": 2}}, "invalid_session_start"),
+            ({**session_start_payload(), "input_media_config": {**input_media_config(), "bits_per_sample": 24}}, "invalid_session_start"),
+            ({**session_start_payload(), "output_media_config": {**output_media_config(), "gain_db": 25}}, "invalid_session_start"),
+            ({**session_start_payload(), "output_media_config": {**output_media_config(), "gain_db": True}}, "invalid_session_start"),
         ]
 
-        for first_message in cases:
+        for first_message, expected_code in cases:
             with self.subTest(first_message=first_message):
                 factory = FakeSessionFactory()
                 ws = FakeGatewayWebSocket([first_message])
@@ -67,14 +66,18 @@ class GatewayAppTests(unittest.IsolatedAsyncioTestCase):
 
                 self.assertEqual(factory.sessions, [])
                 self.assertEqual(ws.sent_json[0]["type"], "error")
-                self.assertEqual(ws.sent_json[0]["code"], "invalid_connect")
+                self.assertEqual(ws.sent_json[0]["code"], expected_code)
+                self.assertFalse(ws.sent_json[0]["retryable"])
+                self.assertEqual(ws.sent_json[0]["scope"], "connection")
+                self.assertEqual(ws.sent_json[1]["type"], "session_close")
+                self.assertEqual(ws.sent_json[1]["reason"], "protocol_error")
                 self.assertTrue(ws.closed)
 
     async def test_replaces_existing_session_for_same_device(self) -> None:
         factory = FakeSessionFactory(block_runs=True)
         gateway = Gateway(device_session_factory=factory)
-        first_ws = FakeGatewayWebSocket([connect_payload()])
-        second_ws = FakeGatewayWebSocket([connect_payload()])
+        first_ws = FakeGatewayWebSocket([session_start_payload()])
+        second_ws = FakeGatewayWebSocket([session_start_payload()])
 
         first_task = asyncio.create_task(gateway.handle_device_ws(first_ws))
         await wait_until(lambda: len(factory.sessions) == 1 and "device_aabbccddeeff" in gateway.sessions)
@@ -99,7 +102,7 @@ class GatewayAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_old_session_finish_does_not_remove_new_session(self) -> None:
         factory = FakeSessionFactory(block_runs=True)
         gateway = Gateway(device_session_factory=factory)
-        old_ws = FakeGatewayWebSocket([connect_payload()])
+        old_ws = FakeGatewayWebSocket([session_start_payload()])
 
         old_task = asyncio.create_task(gateway.handle_device_ws(old_ws))
         await wait_until(lambda: len(factory.sessions) == 1)
@@ -112,10 +115,10 @@ class GatewayAppTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIs(gateway.sessions["device_aabbccddeeff"], new_session)
 
-    async def test_gateway_only_passes_connect_to_session(self) -> None:
+    async def test_gateway_only_passes_session_start_to_session(self) -> None:
         factory = FakeSessionFactory()
-        connect = connect_payload(trace_id="first")
-        ws = FakeGatewayWebSocket([connect, {"type": "hello"}])
+        connect = session_start_payload(trace_id="first")
+        ws = FakeGatewayWebSocket([connect, {"type": "wake_start"}])
         gateway = Gateway(device_session_factory=factory)
 
         await gateway.handle_device_ws(ws)
@@ -124,21 +127,23 @@ class GatewayAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(factory.sessions[0].run_payloads, [connect])
 
     async def test_session_create_failure_sends_error_and_closes(self) -> None:
-        ws = FakeGatewayWebSocket([connect_payload()])
+        ws = FakeGatewayWebSocket([session_start_payload()])
         gateway = Gateway(device_session_factory=FailingSessionFactory())
 
-        await gateway.handle_device_ws(ws)
+        with self.assertLogs("cloud_new.app.gateway", level="ERROR"):
+            await gateway.handle_device_ws(ws)
 
         self.assertEqual(ws.sent_json[0]["code"], "session_create_failed")
         self.assertTrue(ws.closed)
 
     async def test_session_create_failure_keeps_old_session(self) -> None:
         old_session = FakeSession(device_id="device_aabbccddeeff", transport=FakeGatewayWebSocket([]), audio_config=DeviceAudioConfig())
-        ws = FakeGatewayWebSocket([connect_payload()])
+        ws = FakeGatewayWebSocket([session_start_payload()])
         gateway = Gateway(device_session_factory=FailingSessionFactory())
         gateway.sessions["device_aabbccddeeff"] = old_session
 
-        await gateway.handle_device_ws(ws)
+        with self.assertLogs("cloud_new.app.gateway", level="ERROR"):
+            await gateway.handle_device_ws(ws)
 
         self.assertFalse(old_session.closed)
         self.assertIs(gateway.sessions["device_aabbccddeeff"], old_session)
@@ -147,7 +152,7 @@ class GatewayAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_new_session_is_created_before_old_session_closed(self) -> None:
         old_session = FakeSession(device_id="device_aabbccddeeff", transport=FakeGatewayWebSocket([]), audio_config=DeviceAudioConfig())
         factory = FakeSessionFactory(on_create=lambda: self.assertFalse(old_session.closed))
-        ws = FakeGatewayWebSocket([connect_payload()])
+        ws = FakeGatewayWebSocket([session_start_payload()])
         gateway = Gateway(device_session_factory=factory)
         gateway.sessions["device_aabbccddeeff"] = old_session
 
@@ -260,24 +265,33 @@ class FakeSession:
         self._release.set()
 
 
-def connect_payload(*, trace_id: str = "trace") -> dict[str, object]:
+def session_start_payload(*, trace_id: str = "trace") -> dict[str, object]:
     return {
-        "type": "connect",
-        "device_id": "device_aabbccddeeff",
+        "type": "session_start",
+        "protocol_version": "ai-session-ws/1",
+        "client_id": "device_aabbccddeeff",
         "trace_id": trace_id,
-        **split_audio_config(),
+        **split_media_config(),
     }
 
 
-def split_audio_config() -> dict[str, object]:
+def split_media_config() -> dict[str, object]:
     return {
-        "input_audio_config": input_audio_config(),
-        "output_audio_config": output_audio_config(),
+        "input_media_config": input_media_config(),
+        "output_media_config": output_media_config(),
     }
 
 
-def input_audio_config() -> dict[str, object]:
+def legacy_split_audio_config() -> dict[str, object]:
     return {
+        "input_audio_config": legacy_audio_config(),
+        "output_audio_config": legacy_audio_config(),
+    }
+
+
+def input_media_config() -> dict[str, object]:
+    return {
+        "media_type": "audio",
         "format": "pcm_s16le",
         "sample_rate": 16000,
         "channels": 1,
@@ -285,7 +299,11 @@ def input_audio_config() -> dict[str, object]:
     }
 
 
-def output_audio_config() -> dict[str, object]:
+def output_media_config() -> dict[str, object]:
+    return input_media_config()
+
+
+def legacy_audio_config() -> dict[str, object]:
     return {
         "format": "pcm_s16le",
         "sample_rate": 16000,

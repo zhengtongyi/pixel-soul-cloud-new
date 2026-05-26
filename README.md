@@ -6,7 +6,7 @@
 
 ## 当前状态
 
-- 已实现设备 WebSocket session / turn 协议，流式主路径为持续上行 PCM、Cloud server-side endpointing、`reply_text` 事件 + 连续 binary PCM 下行。
+- 已实现设备 WebSocket `ai-session-ws/1` session / turn 协议，流式主路径为持续上行 PCM、Cloud server-side endpointing、`output_text` JSON + 连续 binary PCM 下行。
 - 已实现 `DeviceSession`、`VoicePipeline`、ASR / Agent / TTS client 分层。
 - 已覆盖多轮对话、打断、主动退出、超时退出、迟到 chunk 丢弃和 busy 恢复等核心场景。
 - 真实 provider 可对接 Qwen3-ASR、Hermes / OpenAI-compatible Agent、GPT-SoVITS 和 VoxCPM2。

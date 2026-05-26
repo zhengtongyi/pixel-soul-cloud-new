@@ -29,6 +29,16 @@ from cloud_new.clients.tts_client import TtsClient, create_tts_client_from_confi
 from cloud_new.pipeline import PipelineError, VoicePipeline, VoicePipelineConfig
 
 
+_DEFAULT_GATEWAY_IDLE_TIMEOUT_S = 45.0
+
+
+class _UnsetIdleTimeout:
+    pass
+
+
+_UNSET_IDLE_TIMEOUT = _UnsetIdleTimeout()
+
+
 def create_device_session_factory(
     *,
     asr_client: AsrClient,
@@ -86,7 +96,7 @@ def create_gateway(
     tts_client: TtsClient,
     pipeline_config: VoicePipelineConfig | None = None,
     streaming_asr_factory: StreamingAsrSessionFactory | None = None,
-    idle_timeout_s: float | None = None,
+    idle_timeout_s: float | None | _UnsetIdleTimeout = _UNSET_IDLE_TIMEOUT,
     startup_hooks: list[StartupHook] | None = None,
 ) -> Gateway:
     return Gateway(
@@ -97,7 +107,7 @@ def create_gateway(
             pipeline_config=pipeline_config,
             streaming_asr_factory=streaming_asr_factory,
         ),
-        idle_timeout_s=idle_timeout_s,
+        idle_timeout_s=_resolve_idle_timeout(idle_timeout_s),
         startup_hooks=startup_hooks,
     )
 
@@ -108,7 +118,7 @@ def create_gateway_from_config_files(
     agent_config_path: str | Path | None = None,
     tts_config_path: str | Path | None = None,
     pipeline_config: VoicePipelineConfig | None = None,
-    idle_timeout_s: float | None = None,
+    idle_timeout_s: float | None | _UnsetIdleTimeout = _UNSET_IDLE_TIMEOUT,
 ) -> Gateway:
     asr_client = create_asr_client_from_config_file(asr_config_path)
     agent_client = create_agent_client_from_config_file(agent_config_path)
@@ -123,6 +133,12 @@ def create_gateway_from_config_files(
         idle_timeout_s=idle_timeout_s,
         startup_hooks=_client_startup_hooks(tts_client),
     )
+
+
+def _resolve_idle_timeout(value: float | None | _UnsetIdleTimeout) -> float | None:
+    if isinstance(value, _UnsetIdleTimeout):
+        return _DEFAULT_GATEWAY_IDLE_TIMEOUT_S
+    return value
 
 
 def _client_startup_hooks(tts_client: TtsClient) -> list[StartupHook]:

@@ -8,13 +8,14 @@ from typing import Any
 
 from cloud_new.app.factory import create_gateway_from_config_files
 from cloud_new.app.gateway import Gateway
+from cloud_new.app.protocol_errors import ProtocolFrameError
 
 try:
     from websockets.exceptions import ConnectionClosed as WebSocketConnectionClosed
 except ImportError:  # pragma: no cover - local unit tests may run without websockets
     WebSocketConnectionClosed = None  # type: ignore[assignment]
 
-_DEFAULT_IDLE_TIMEOUT_S = 60.0
+_DEFAULT_IDLE_TIMEOUT_S = 45.0
 
 
 class WebSocketTransport:
@@ -29,33 +30,28 @@ class WebSocketTransport:
         if isinstance(frame, bytes):
             return frame
         if not isinstance(frame, str):
-            await self._fail("invalid_frame_type", "WebSocket frame must be text JSON or binary audio")
-            raise ConnectionError("WebSocket frame must be text JSON or binary audio")
+            raise ProtocolFrameError("invalid_frame_type", "WebSocket frame must be text JSON or binary audio")
         return await self._decode_json_frame(frame)
 
     async def recv_json(self, timeout_s: float | None = None) -> dict[str, object]:
         frame = await self._recv_frame(timeout_s=timeout_s)
         if not isinstance(frame, str):
-            await self._fail("invalid_frame_type", "JSON frame must be text")
-            raise ConnectionError("JSON frame must be text")
+            raise ProtocolFrameError("invalid_frame_type", "JSON frame must be text")
         return await self._decode_json_frame(frame)
 
     async def _decode_json_frame(self, frame: str) -> dict[str, object]:
         try:
             payload = json.loads(frame)
         except json.JSONDecodeError as exc:
-            await self._fail("invalid_json", "JSON frame is invalid")
-            raise ConnectionError("JSON frame is invalid") from exc
+            raise ProtocolFrameError("invalid_json", "JSON frame is invalid") from exc
         if not isinstance(payload, dict):
-            await self._fail("invalid_json", "JSON frame must be an object")
-            raise ConnectionError("JSON frame must be an object")
+            raise ProtocolFrameError("invalid_json", "JSON frame must be an object")
         return payload
 
     async def recv_binary(self) -> bytes:
         frame = await self._recv_frame(timeout_s=None)
         if not isinstance(frame, bytes):
-            await self._fail("invalid_frame_type", "audio frame must be binary")
-            raise ConnectionError("audio frame must be binary")
+            raise ProtocolFrameError("invalid_frame_type", "audio frame must be binary")
         return frame
 
     async def send_json(self, payload: dict[str, object]) -> None:
@@ -94,11 +90,6 @@ class WebSocketTransport:
             if _is_websocket_closed(exc):
                 raise EOFError("websocket closed") from exc
             raise
-
-    async def _fail(self, code: str, message: str) -> None:
-        await self.send_json({"type": "error", "code": code, "message": message})
-        await self.close()
-
 
 async def run_server(gateway: Gateway, *, host: str = "0.0.0.0", port: int = 8765) -> None:
     """启动真实 WebSocket server；此函数常驻直到外部取消任务。"""
