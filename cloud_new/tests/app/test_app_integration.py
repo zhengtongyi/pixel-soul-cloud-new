@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import unittest
 from collections.abc import AsyncIterator, Callable
+from unittest.mock import patch
 
 from cloud_new.app import create_gateway
 from cloud_new.app.device_session import StreamingAsrEvent, StreamingAsrMetadata
 from cloud_new.clients.agent_client import AgentRequest, AgentResult, AgentStreamEvent
 from cloud_new.clients.asr_client import AsrProviderInfo, AsrRequest, AsrResult, AsrTiming
-from cloud_new.clients.tts_client import TtsAudioRef, TtsProviderInfo, TtsRequest, TtsResult, TtsTiming
+from cloud_new.clients.tts_client import TtsAudioRef, TtsProviderError, TtsProviderInfo, TtsRequest, TtsResult, TtsTiming
 from cloud_new.pipeline import derive_agent_session_key
 
 
@@ -16,7 +18,14 @@ CLIENT_ID = "device_aabbccddeeff"
 
 
 class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_wake_start_does_not_emit_output_or_call_providers(self) -> None:
+    async def asyncSetUp(self) -> None:
+        self._env_patch = patch.dict(os.environ, {"PIXEL_SOUL_INPUT_ENHANCER_PROVIDER": "off"})
+        self._env_patch.start()
+
+    async def asyncTearDown(self) -> None:
+        self._env_patch.stop()
+
+    async def test_wake_start_cold_start_warmup_emits_greeting_audio(self) -> None:
         asr = FakeAsrClient(transcript="unused")
         agent = FakeAgentClient(deltas=["你好设备。"])
         tts = FakeTtsClient()
@@ -27,14 +36,19 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         session_id = await wait_for_session_start_ack(ws)
 
         ws.push_json({"type": "wake_start", "session_id": session_id, "trace_id": "wake", "cold_start_warmup": True})
-        await asyncio.sleep(0.05)
+        await wait_until(lambda: any(payload.get("type") == "turn_done" for payload in ws.sent_json), timeout_s=2.0)
 
-        self.assertEqual(json_types(ws), ["session_start_ack"])
-        self.assertEqual(agent.stream_requests, [])
-        self.assertEqual(tts.requests, [])
+        self.assertEqual(frame_types(ws), ["json:session_start_ack", "json:turn_new", "json:output_text", "binary", "json:turn_done"])
+        self.assertEqual(len(agent.stream_requests), 1)
+        self.assertEqual(agent.stream_requests[0].user_text, "用户已唤醒，请给一句简短问候。")
+        self.assertEqual(len(tts.requests), 1)
         self.assertEqual(asr.requests, [])
+        turn_new = next(payload for payload in ws.sent_json if payload.get("type") == "turn_new")
+        self.assertEqual(turn_new["data"], {"text": ""})
+        reply_text = next(payload for payload in ws.sent_json if payload.get("type") == "output_text")
+        self.assertEqual(reply_text["turn_id"], turn_new["turn_id"])
         self.assertNotIn("agent_session_key", repr(ws.sent_json))
-        self.assertEqual(ws.sent_binary, [])
+        self.assertTrue(ws.sent_binary)
 
         ws.push_json({"type": "session_close", "session_id": session_id, "trace_id": "bye", "reason": "client_request"})
         await running
@@ -67,6 +81,12 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([payload["text"] for payload in reply_texts], [tts.requests[0].text])
         self.assertEqual(reply_texts[0]["session_id"], session_id)
         self.assertEqual(reply_texts[0]["turn_id"], turn_new["turn_id"])
+        output_text_frame = next(
+            index for index, frame in enumerate(ws.sent_frames) if frame[0] == "json" and frame[1].get("type") == "output_text"
+        )
+        first_binary_frame = next(index for index, frame in enumerate(ws.sent_frames) if frame[0] == "binary")
+        self.assertLess(output_text_frame, first_binary_frame)
+        self.assertEqual(frame_types(ws), ["json:session_start_ack", "json:turn_new", "json:output_text", "binary", "json:turn_done"])
         self.assertEqual(ws.sent_json[0]["output_media_config"]["sample_rate"], 24000)
         self.assertEqual(ws.sent_json[-1]["type"], "turn_done")
         self.assertEqual(ws.sent_binary and len(ws.sent_binary[0]) > 0, True)
@@ -78,7 +98,34 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ws.closed)
         self.assertEqual(gateway.sessions, {})
 
-    async def test_control_only_short_circuits_agent_and_tts(self) -> None:
+    async def test_tts_failure_does_not_emit_output_text_before_error(self) -> None:
+        asr = FakeAsrClient(transcript="你好")
+        agent = FakeAgentClient(deltas=["收到，马上来。"])
+        tts = FailingTtsClient()
+        ws = FakeGatewayWebSocket([session_start_payload()])
+        gateway = create_gateway(
+            asr_client=asr,
+            agent_client=agent,
+            tts_client=tts,
+            streaming_asr_factory=FakeStreamingAsrFactory(["你好"]),
+        )
+
+        running = asyncio.create_task(gateway.handle_device_ws(ws))
+        session_id = await wait_for_session_start_ack(ws)
+
+        ws.push_binary(b"\x01\x00\x02\x00")
+        await wait_until(lambda: "tts_failed" in error_codes(ws), timeout_s=2.0)
+
+        self.assertEqual([request.text for request in tts.requests], ["收到，马上来。"])
+        self.assertNotIn("output_text", json_types(ws))
+        self.assertEqual(ws.sent_binary, [])
+        self.assertIn("json:error", frame_types(ws))
+
+        ws.push_json({"type": "session_close", "session_id": session_id, "trace_id": "bye", "reason": "client_request"})
+        await running
+        self.assertTrue(ws.closed)
+
+    async def test_stop_output_short_circuits_agent_and_tts(self) -> None:
         asr = FakeAsrClient(transcript="stop")
         agent = FakeAgentClient(deltas=["unused"])
         tts = FakeTtsClient()
@@ -99,7 +146,7 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(agent.stream_requests, [])
         self.assertEqual(tts.requests, [])
         self.assertEqual(ws.sent_binary, [])
-        self.assertFalse(any(payload.get("event") == "device_control" for payload in ws.sent_json))
+        self.assertFalse(any(payload.get("type") == "event" for payload in ws.sent_json))
 
         ws.push_json({"type": "session_close", "session_id": session_id, "reason": "client_request"})
         await running
@@ -171,6 +218,7 @@ class FakeGatewayWebSocket:
     def __init__(self, incoming_json: list[object]) -> None:
         self.sent_json: list[dict[str, object]] = []
         self.sent_binary: list[bytes] = []
+        self.sent_frames: list[tuple[str, dict[str, object] | bytes]] = []
         self.closed = False
         self._frames_in: asyncio.Queue[object | bytes | None] = asyncio.Queue()
         for payload in incoming_json:
@@ -205,9 +253,11 @@ class FakeGatewayWebSocket:
 
     async def send_json(self, payload: dict[str, object]) -> None:
         self.sent_json.append(payload)
+        self.sent_frames.append(("json", payload))
 
     async def send_binary(self, payload: bytes) -> None:
         self.sent_binary.append(payload)
+        self.sent_frames.append(("binary", payload))
 
     async def close(self) -> None:
         if self.closed:
@@ -288,6 +338,17 @@ class BlockingTtsClient(FakeTtsClient):
         yield result.audio
 
 
+class FailingTtsClient(FakeTtsClient):
+    async def synthesize(self, request: TtsRequest) -> TtsResult:
+        self.requests.append(request)
+        raise TtsProviderError("tts_provider_error", "tts boom")
+
+    async def stream_synthesize(self, request: TtsRequest) -> AsyncIterator[TtsAudioRef]:
+        await self.synthesize(request)
+        if False:
+            yield TtsAudioRef()
+
+
 class FakeStreamingAsrFactory:
     def __init__(self, transcripts: list[str]) -> None:
         self.transcripts = transcripts
@@ -362,6 +423,10 @@ def make_pcm_bytes() -> bytes:
 
 def json_types(ws: FakeGatewayWebSocket) -> list[object]:
     return [payload.get("type") for payload in ws.sent_json]
+
+
+def frame_types(ws: FakeGatewayWebSocket) -> list[str]:
+    return [f"json:{frame[1].get('type')}" if frame[0] == "json" else "binary" for frame in ws.sent_frames]
 
 
 def error_codes(ws: FakeGatewayWebSocket) -> list[object]:

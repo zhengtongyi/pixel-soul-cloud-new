@@ -19,7 +19,9 @@ export PIXEL_SOUL_TTS_SMOKE_TEXT="${PIXEL_SOUL_TTS_SMOKE_TEXT:-你好}"
 export PIXEL_SOUL_GATEWAY_PORT="$GATEWAY_PORT"
 export PIXEL_SOUL_ASR_PORT="$ASR_PORT"
 export PIXEL_SOUL_TTS_PORT="$TTS_PORT"
-export PIXEL_SOUL_SMOKE_ENDPOINT_SILENCE_MS="${PIXEL_SOUL_SMOKE_ENDPOINT_SILENCE_MS:-1200}"
+export PIXEL_SOUL_SMOKE_TAIL_NOISE_WAV="${PIXEL_SOUL_SMOKE_TAIL_NOISE_WAV:-$ROOT_DIR/cloud_new/tests/wav/audio_noise_keyboard.wav}"
+export PIXEL_SOUL_SMOKE_TAIL_NOISE_RMS="${PIXEL_SOUL_SMOKE_TAIL_NOISE_RMS:-20}"
+export PIXEL_SOUL_SMOKE_NOISE_FRAME_MS="${PIXEL_SOUL_SMOKE_NOISE_FRAME_MS:-100}"
 
 "$(venv_python "$GATEWAY_VENV")" - <<'PY'
 from __future__ import annotations
@@ -101,6 +103,39 @@ def wav_stream_input(path: Path) -> tuple[bytes, dict[str, object], int]:
         "bits_per_sample": bits_per_sample,
     }
     return pcm, config, frames
+
+
+def match_pcm_config(pcm: bytes, source_config: dict[str, object], target_config: dict[str, object]) -> bytes:
+    if source_config["channels"] != target_config["channels"] or source_config["bits_per_sample"] != target_config["bits_per_sample"]:
+        raise AssertionError(f"tail noise wav media config must match smoke input: {source_config} != {target_config}")
+    source_rate = int(source_config["sample_rate"])
+    target_rate = int(target_config["sample_rate"])
+    if source_rate == target_rate:
+        return pcm
+    if source_rate <= 0 or target_rate <= 0:
+        raise AssertionError(f"invalid tail noise sample rate: source={source_rate} target={target_rate}")
+    samples = memoryview(pcm).cast("h")
+    output_len = max(1, int(len(samples) * target_rate / source_rate))
+    ratio = source_rate / target_rate
+    out = bytearray()
+    for index in range(output_len):
+        out.extend(int(samples[min(len(samples) - 1, int(index * ratio))]).to_bytes(2, byteorder=sys.byteorder, signed=True))
+    return bytes(out)
+
+
+def scale_pcm_rms(pcm: bytes, target_rms: int) -> bytes:
+    if target_rms <= 0 or not pcm:
+        return pcm
+    samples = memoryview(pcm).cast("h")
+    rms = int((sum(int(sample) * int(sample) for sample in samples) / max(1, len(samples))) ** 0.5)
+    if rms <= 0:
+        return pcm
+    gain = target_rms / rms
+    out = bytearray()
+    for sample in samples:
+        value = int(round(int(sample) * gain))
+        out.extend(max(-32768, min(32767, value)).to_bytes(2, byteorder=sys.byteorder, signed=True))
+    return bytes(out)
 
 
 async def close_client(client: object) -> None:
@@ -186,17 +221,43 @@ async def smoke_gateway(audio_path: Path) -> None:
         chunk_bytes = max(3200, input_config["sample_rate"] * input_config["channels"] * 2 // 10)
         for offset in range(0, len(pcm), chunk_bytes):
             await ws.send(pcm[offset : offset + chunk_bytes])
-        silence_ms = int(os.environ["PIXEL_SOUL_SMOKE_ENDPOINT_SILENCE_MS"])
-        silence_bytes = int(input_config["sample_rate"]) * int(input_config["channels"]) * 2 * silence_ms // 1000
-        for offset in range(0, silence_bytes, chunk_bytes):
-            await ws.send(b"\x00" * min(chunk_bytes, silence_bytes - offset))
-        result = await wait_stream_reply(ws, timeout_s=180.0)
+        noise_path = Path(os.environ["PIXEL_SOUL_SMOKE_TAIL_NOISE_WAV"])
+        if not noise_path.is_file():
+            raise AssertionError(f"smoke tail noise wav not found: {noise_path}")
+        noise_pcm, noise_config, _ = wav_stream_input(noise_path)
+        noise_pcm = match_pcm_config(noise_pcm, noise_config, input_config)
+        noise_pcm = scale_pcm_rms(noise_pcm, int(os.environ["PIXEL_SOUL_SMOKE_TAIL_NOISE_RMS"]))
+
+        tail_noise_task = asyncio.create_task(send_tail_noise_until_done(ws, noise_pcm, input_config))
+        try:
+            result = await wait_stream_reply(ws, timeout_s=180.0)
+        finally:
+            tail_noise_task.cancel()
+            try:
+                await tail_noise_task
+            except asyncio.CancelledError:
+                pass
         log(
             "gateway smoke ok: text=%r pcm_bytes=%s binary_frames=%s"
             % (result["text"], result["pcm_bytes"], result["binary_frames"])
         )
 
         await ws.send(json.dumps({"type": "session_close", "session_id": session_id, "trace_id": "local-smoke-close", "reason": "client_request"}, separators=(",", ":")))
+
+
+async def send_tail_noise_until_done(ws: object, noise_pcm: bytes, input_config: dict[str, object]) -> None:
+    frame_ms = int(os.environ["PIXEL_SOUL_SMOKE_NOISE_FRAME_MS"])
+    chunk_bytes = max(2, int(input_config["sample_rate"]) * int(input_config["channels"]) * 2 * frame_ms // 1000)
+    offset = 0
+    while True:
+        if offset >= len(noise_pcm):
+            offset = 0
+        frame = noise_pcm[offset : offset + chunk_bytes]
+        offset += chunk_bytes
+        if not frame:
+            continue
+        await ws.send(frame)
+        await asyncio.sleep(frame_ms / 1000)
 
 
 async def expect_json(ws: object, expected_type: str, *, timeout_s: float) -> dict[str, object]:

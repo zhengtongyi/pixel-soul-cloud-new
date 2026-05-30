@@ -3,14 +3,23 @@
 import asyncio
 import logging
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Protocol
 
 from cloud_new.app.protocol_errors import ProtocolFrameError
-from cloud_new.audio import AudioEndpointDetector, create_endpoint_detector
-from cloud_new.pipeline.pre_agent_router import route_pre_agent_text
+from cloud_new.audio import (
+    AudioEndpointDecision,
+    AudioEndpointDetector,
+    BypassInputAudioEnhancer,
+    InputAudioEnhancer,
+    InputEnhanceMetrics,
+    create_endpoint_detector,
+)
+from cloud_new.pipeline.control_intent_classifier import ControlIntentClassifier, ControlProbeResult
+from cloud_new.pipeline.pre_agent_router import PreAgentRouteResult, route_pre_agent_text, should_probe_control_intent
 from cloud_new.pipeline.types import (
     AudioTurnInput,
     AudioUploadInfo,
@@ -24,8 +33,13 @@ from cloud_new.pipeline.voice_pipeline import PipelineAudioChunk, PipelineError,
 
 _LOG = logging.getLogger(__name__)
 _BUSY_RECV_POLL_TIMEOUT_S = 0.5
-_DEFAULT_AUDIO_STREAM_IDLE_TIMEOUT_S = 45.0
-_DEFAULT_ASR_TEXT_TIMEOUT_S = 45.0
+_DEFAULT_SESSION_IDLE_TIMEOUT_S = 45.0
+_DEFAULT_INPUT_AUDIO_GAP_FINAL_TIMEOUT_S = 0.5
+_OUTPUT_HARD_MUTE_S = 3.0
+_ECHO_GUARD_TEXT_TTL_S = 10.0
+_ECHO_GUARD_SHORT_TEXT_CHARS = 2
+_ECHO_GUARD_LCS_THRESHOLD = 0.85
+_ECHO_GUARD_MAX_TEXTS = 8
 _PUBLIC_ERROR_MESSAGES = {
     "internal_error": "internal error",
     "asr_failed": "ASR failed",
@@ -41,6 +55,26 @@ _BUSY_ERROR_CODES = {"voice_pipeline_busy", "asr_provider_busy", "tts_provider_b
 
 def _elapsed_ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
+
+
+def _normalize_echo_text(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    return "".join(ch for ch in normalized if ch.isalnum() or "\u4e00" <= ch <= "\u9fff")
+
+
+def _lcs_coverage(source: str, candidate: str) -> float:
+    if not source or not candidate:
+        return 0.0
+    previous = [0] * (len(candidate) + 1)
+    for source_char in source:
+        current = [0]
+        for index, candidate_char in enumerate(candidate, start=1):
+            if source_char == candidate_char:
+                current.append(previous[index - 1] + 1)
+            else:
+                current.append(max(previous[index], current[-1]))
+        previous = current
+    return previous[-1] / len(source)
 
 
 @dataclass(frozen=True)
@@ -83,6 +117,15 @@ class _VoiceJob:
     trace_id: str | None = None
     turn_id: str | None = None
     transcript: str | None = None
+    wake_greeting: bool = False
+    ready: asyncio.Event | None = None
+
+
+@dataclass(frozen=True)
+class _RecentOutputText:
+    turn_id: str | None
+    normalized: str
+    sent_at: float
 
 
 @dataclass(frozen=True)
@@ -114,6 +157,7 @@ class StreamingAsrSession(Protocol):
 
 StreamingAsrSessionFactory = Callable[[StreamingAsrMetadata], StreamingAsrSession]
 EndpointDetectorFactory = Callable[[DeviceAudioStreamConfig], AudioEndpointDetector]
+InputAudioEnhancerFactory = Callable[[DeviceAudioStreamConfig], InputAudioEnhancer]
 
 
 @dataclass
@@ -121,10 +165,12 @@ class _ActiveAudioStream:
     metadata: StreamingAsrMetadata
     asr_session: StreamingAsrSession
     endpoint_detector: AudioEndpointDetector
+    input_enhancer: InputAudioEnhancer
     started_at: float
-    no_voice_started_at: float
     last_audio_at: float
+    pending_gap_final: bool = False
     bytes_received: int = 0
+    created_during_output: bool = False
 
 
 class _BufferedStreamingAsrSession:
@@ -162,21 +208,26 @@ class DeviceSession:
         pipeline: VoicePipeline,
         transport: DeviceWebSocketTransport,
         audio_config: DeviceAudioConfig | None = None,
-        idle_timeout_s: float | None = None,
-        audio_stream_idle_timeout_s: float | None = _DEFAULT_AUDIO_STREAM_IDLE_TIMEOUT_S,
-        asr_text_timeout_s: float | None = _DEFAULT_ASR_TEXT_TIMEOUT_S,
+        idle_timeout_s: float | None = _DEFAULT_SESSION_IDLE_TIMEOUT_S,
+        input_audio_gap_final_timeout_s: float | None = _DEFAULT_INPUT_AUDIO_GAP_FINAL_TIMEOUT_S,
         streaming_asr_factory: StreamingAsrSessionFactory | None = None,
         endpoint_detector_factory: EndpointDetectorFactory | None = None,
+        input_audio_enhancer_factory: InputAudioEnhancerFactory | None = None,
+        control_intent_classifier: ControlIntentClassifier | None = None,
     ) -> None:
         self.device_id = device_id
         self.audio_config = audio_config or DeviceAudioConfig()
         self._pipeline = pipeline
         self._transport = transport
         self._idle_timeout_s = idle_timeout_s
-        self._audio_stream_idle_timeout_s = audio_stream_idle_timeout_s
-        self._asr_text_timeout_s = asr_text_timeout_s
+        self._input_audio_gap_final_timeout_s = input_audio_gap_final_timeout_s
         self._streaming_asr_factory = streaming_asr_factory or self._create_buffered_streaming_asr_session
         self._endpoint_detector_factory = endpoint_detector_factory or create_endpoint_detector
+        self._input_audio_enhancer_factory = (
+            input_audio_enhancer_factory
+            or (lambda _config: BypassInputAudioEnhancer(reason="not_configured"))
+        )
+        self._control_intent_classifier = control_intent_classifier
         self._active_session_id: str | None = None
         self._agent_session_key: str | None = None
         self._active_audio_stream: _ActiveAudioStream | None = None
@@ -186,6 +237,11 @@ class DeviceSession:
         self._voice_worker_task: asyncio.Task[None] | None = None
         self._voice_busy = False
         self._send_lock = asyncio.Lock()
+        self._output_started_at: float | None = None
+        self._output_turn_id: str | None = None
+        self._output_turn_done = False
+        self._recent_output_texts: list[_RecentOutputText] = []
+        self._session_idle_started_at: float | None = None
         self._closed = False
 
     @property
@@ -205,20 +261,17 @@ class DeviceSession:
 
             # 阶段 1：持续读取同一设备消息；语音耗时任务交给常驻 voice_worker。
             while not self._closed:
-                idle_timeout_paused = self._is_voice_busy()
                 try:
-                    frame = await self._transport.recv_frame(timeout_s=self._recv_timeout_s(idle_timeout_paused))
+                    frame = await self._transport.recv_frame(timeout_s=self._recv_timeout_s())
                 except asyncio.TimeoutError:
-                    stream_timeout_reason = self._expired_stream_timeout_reason()
-                    if stream_timeout_reason is not None:
-                        await self._close_session_only(stream_timeout_reason)
+                    if self._session_idle_expired():
+                        await self._close_session_only("input_audio_idle_timeout")
                         return
-                    if self._active_audio_stream is not None:
+                    if await self._finish_input_audio_gap_if_expired():
                         continue
-                    if idle_timeout_paused:
+                    if self._session_idle_paused():
                         continue
-                    await self._close_session_only("input_audio_idle_timeout")
-                    return
+                    continue
                 except ProtocolFrameError as exc:
                     await self._handle_protocol_frame_error(exc, trace_id=None)
                     return
@@ -298,6 +351,7 @@ class DeviceSession:
                 "output_media_config": self._media_config_json(self.audio_config.output),
             }
         )
+        self._restart_session_idle_timer()
 
     async def _handle_wake_start(self, payload: dict[str, object]) -> None:
         trace_id = _trace_id(payload)
@@ -312,9 +366,12 @@ class DeviceSession:
         if session_id != self._active_session_id:
             await self._send_error("session_id_mismatch", "wake_start session_id does not match active session", session_id=session_id, trace_id=trace_id)
             return
-        if bool(payload.get("cold_start_warmup", False)) and self._is_voice_busy():
+        if not bool(payload.get("cold_start_warmup", False)):
+            return
+        if self._is_voice_busy():
             await self._send_error("server_busy", "server is busy", session_id=session_id, trace_id=trace_id)
             return
+        await self._start_wake_greeting_turn(session_id=session_id, trace_id=trace_id)
 
     async def _handle_session_close(self, payload: dict[str, object]) -> bool:
         trace_id = _trace_id(payload)
@@ -351,6 +408,16 @@ class DeviceSession:
         await self._send_ai_session_close_and_close("protocol_error", trace_id=trace_id, best_effort=True)
 
     async def _handle_audio_stream_binary(self, payload: bytes) -> None:
+        if self._is_output_hard_muted():
+            _LOG.info(
+                "output hard mute dropped input session=%s turn=%s bytes_len=%s",
+                self._active_session_id,
+                self._output_turn_id,
+                len(payload),
+            )
+            await self._drop_active_audio_stream()
+            return
+
         stream = self._active_audio_stream
         if stream is None:
             stream = self._create_ai_input_stream(trace_id=None)
@@ -358,21 +425,30 @@ class DeviceSession:
 
         stream.last_audio_at = time.monotonic()
         stream.bytes_received += len(payload)
+        stream.pending_gap_final = True
+        processed_payload, metrics = await self._enhance_input_audio(stream, payload)
+        if not processed_payload:
+            self._log_input_enhance_metrics(stream, metrics, endpoint_result="buffering")
+            return
         try:
-            # ASR provider 卡住时也要受 asr_text_timeout 约束，不能只依赖 recv timeout。
-            events = await self._wait_stream_asr_events(stream.asr_session.accept_audio(payload), stream)
+            # ASR provider 卡住时也要受 session idle deadline 约束，不能只依赖 recv timeout。
+            events = await self._wait_stream_asr_events(stream.asr_session.accept_audio(processed_payload), stream)
         except asyncio.TimeoutError:
-            await self._close_session_only("asr_text_timeout")
+            self._log_input_enhance_metrics(stream, metrics, endpoint_result="input_audio_idle_timeout")
+            await self._close_session_only("input_audio_idle_timeout")
             return
         except PipelineError as exc:
+            self._log_input_enhance_metrics(stream, metrics, endpoint_result=f"asr_error:{exc.code}")
             await self._drop_active_audio_stream(stream)
             await self._handle_stream_asr_error(exc, stream.metadata)
             return
         final_seen = await self._handle_stream_asr_events(stream, events)
         if final_seen or self._active_audio_stream is not stream:
+            self._log_input_enhance_metrics(stream, metrics, endpoint_result="asr_final")
             return
 
         decision = stream.endpoint_detector.accept_audio(payload)
+        self._log_input_enhance_metrics(stream, metrics, endpoint_decision=decision)
         if decision.endpoint:
             _LOG.info(
                 "audio stream endpoint session=%s turn=%s stream=%s speech_ms=%s silence_ms=%s rms=%s",
@@ -383,7 +459,61 @@ class DeviceSession:
                 decision.silence_ms,
                 decision.rms,
             )
-            await self._finish_endpoint_and_continue_stream(stream)
+            await self._finish_endpoint_and_continue_stream(stream, reason="server_vad_endpoint")
+
+    async def _enhance_input_audio(
+        self,
+        stream: _ActiveAudioStream,
+        payload: bytes,
+    ) -> tuple[bytes, InputEnhanceMetrics | None]:
+        try:
+            result = await stream.input_enhancer.accept_audio(payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOG.warning(
+                "input enhancer failed unexpectedly; bypassing raw PCM session=%s stream=%s bytes_len=%s",
+                stream.metadata.session_id,
+                stream.metadata.stream_id,
+                len(payload),
+                exc_info=True,
+            )
+            return payload, None
+        return result.pcm, result.metrics
+
+    def _log_input_enhance_metrics(
+        self,
+        stream: _ActiveAudioStream,
+        metrics: InputEnhanceMetrics | None,
+        *,
+        endpoint_decision: AudioEndpointDecision | None = None,
+        endpoint_result: str | None = None,
+    ) -> None:
+        if metrics is None:
+            return
+        if endpoint_result is None:
+            if endpoint_decision is None:
+                endpoint_result = ""
+            elif endpoint_decision.endpoint:
+                endpoint_result = "endpoint"
+            elif endpoint_decision.is_speech:
+                endpoint_result = "speech"
+            else:
+                endpoint_result = "silence"
+        _LOG.debug(
+            "input enhancer metrics session=%s stream=%s input_rms_dbfs=%.1f output_rms_dbfs=%.1f "
+            "gain_db=%.1f input_peak_dbfs=%.1f peak_dbfs=%.1f clip_count=%s endpoint_result=%s bypass_reason=%s",
+            stream.metadata.session_id,
+            stream.metadata.stream_id,
+            metrics.raw_rms_dbfs,
+            metrics.processed_rms_dbfs,
+            metrics.gain_db,
+            metrics.raw_peak_dbfs,
+            metrics.processed_peak_dbfs,
+            metrics.clip_count,
+            endpoint_result,
+            metrics.bypass_reason or "",
+        )
 
     async def _finish_active_audio_stream(self, stream: _ActiveAudioStream, *, reason: str | None) -> None:
         _LOG.info(
@@ -398,7 +528,7 @@ class DeviceSession:
             # finish 可能触发 provider flush/final，仍然沿用同一个 final 文本 deadline。
             events = await self._wait_stream_asr_events(stream.asr_session.finish(reason=reason), stream)
         except asyncio.TimeoutError:
-            await self._close_session_only("asr_text_timeout")
+            await self._close_session_only("input_audio_idle_timeout")
             return
         except PipelineError as exc:
             await self._drop_active_audio_stream(stream)
@@ -409,11 +539,12 @@ class DeviceSession:
         if not final_seen:
             await self._drop_active_audio_stream(stream)
 
-    async def _finish_endpoint_and_continue_stream(self, stream: _ActiveAudioStream) -> None:
+    async def _finish_endpoint_and_continue_stream(self, stream: _ActiveAudioStream, *, reason: str) -> None:
+        stream.pending_gap_final = False
         try:
-            events = await self._wait_stream_asr_events(stream.asr_session.finish(reason="server_vad_endpoint"), stream)
+            events = await self._wait_stream_asr_events(stream.asr_session.finish(reason=reason), stream)
         except asyncio.TimeoutError:
-            await self._close_session_only("asr_text_timeout")
+            await self._close_session_only("input_audio_idle_timeout")
             return
         except PipelineError as exc:
             if self._is_ignorable_stream_asr_error(exc):
@@ -437,6 +568,7 @@ class DeviceSession:
         stream.asr_session = self._streaming_asr_factory(stream.metadata)
         stream.endpoint_detector.reset_for_next_utterance()
         stream.started_at = time.monotonic()
+        stream.pending_gap_final = False
 
     @staticmethod
     def _is_ignorable_stream_asr_error(exc: PipelineError) -> bool:
@@ -463,28 +595,60 @@ class DeviceSession:
             if close_stream_on_final:
                 await self._drop_active_audio_stream(stream)
             await self._handle_final_transcript(stream.metadata, text)
-            if self._active_audio_stream is stream:
-                stream.no_voice_started_at = time.monotonic()
             break
         return final_seen
 
     async def _handle_final_transcript(self, metadata: StreamingAsrMetadata, transcript: str) -> None:
         """流式 ASR final 到达后，按当前忙闲状态决定进入 Agent 还是只做打断判定。"""
+        route = route_pre_agent_text(transcript)
+        if route.should_call_agent:
+            ignore_reason = self._echo_guard_ignore_reason(transcript)
+            if ignore_reason is not None:
+                _LOG.info(
+                    "echo guard ignored transcript session=%s reason=%s text=%s",
+                    metadata.session_id,
+                    ignore_reason,
+                    transcript,
+                )
+                return
         await self._start_ai_turn(metadata, transcript)
 
     async def _start_ai_turn(self, metadata: StreamingAsrMetadata, transcript: str) -> None:
         if self._is_voice_busy():
             await self._cancel_voice_job()
         turn_id = new_turn_id()
+        ready = asyncio.Event()
         try:
             self._voice_jobs.put_nowait(
-                _VoiceJob(turn_id=turn_id, trace_id=metadata.trace_id, transcript=transcript)
+                _VoiceJob(turn_id=turn_id, trace_id=metadata.trace_id, transcript=transcript, ready=ready)
             )
         except asyncio.QueueFull:
             await self._send_error("server_busy", "server is busy", trace_id=metadata.trace_id)
             return
+        self._pause_session_idle_timer()
         self._current_turn_id = turn_id
-        await self._send_turn_new(metadata, turn_id=turn_id, text=transcript)
+        self._reset_output_context_for_turn(turn_id)
+        try:
+            await self._send_turn_new(metadata, turn_id=turn_id, text=transcript)
+        finally:
+            ready.set()
+
+    async def _start_wake_greeting_turn(self, *, session_id: str, trace_id: str | None) -> None:
+        turn_id = new_turn_id()
+        ready = asyncio.Event()
+        try:
+            self._voice_jobs.put_nowait(_VoiceJob(turn_id=turn_id, trace_id=trace_id, wake_greeting=True, ready=ready))
+        except asyncio.QueueFull:
+            await self._send_error("server_busy", "server is busy", session_id=session_id, trace_id=trace_id)
+            return
+        self._pause_session_idle_timer()
+        self._current_turn_id = turn_id
+        self._reset_output_context_for_turn(turn_id)
+        metadata = self._wake_turn_metadata(session_id=session_id, turn_id=turn_id, trace_id=trace_id)
+        try:
+            await self._send_turn_new(metadata, turn_id=turn_id, text="")
+        finally:
+            ready.set()
 
     async def _handle_stream_asr_error(self, exc: PipelineError, metadata: StreamingAsrMetadata) -> None:
         if self._is_ignorable_stream_asr_error(exc):
@@ -500,6 +664,7 @@ class DeviceSession:
         self._active_session_id = None
         self._agent_session_key = None
         self._current_turn_id = None
+        self._clear_output_context()
         return
 
     def _start_voice_worker(self) -> None:
@@ -538,42 +703,71 @@ class DeviceSession:
     def _is_voice_busy(self) -> bool:
         return self._voice_busy or not self._voice_jobs.empty()
 
-    def _recv_timeout_s(self, idle_timeout_paused: bool | None = None) -> float | None:
-        """语音任务执行中暂停连接 idle timeout，避免长 ASR/Agent/TTS 被误杀。"""
-        if self._active_audio_stream is not None:
-            return self._active_stream_recv_timeout_s()
-        if self._idle_timeout_s is None:
-            return None
-        paused = self._is_voice_busy() if idle_timeout_paused is None else idle_timeout_paused
-        if paused:
-            return min(self._idle_timeout_s, _BUSY_RECV_POLL_TIMEOUT_S)
-        return self._idle_timeout_s
-
-    def _active_stream_recv_timeout_s(self) -> float | None:
-        stream = self._active_audio_stream
-        if stream is None:
-            return None
+    def _recv_timeout_s(self) -> float | None:
+        """Return the next local timer deadline for recv polling."""
         now = time.monotonic()
         deadlines: list[float] = []
-        if self._audio_stream_idle_timeout_s is not None:
-            deadlines.append(stream.last_audio_at + self._audio_stream_idle_timeout_s)
-        if self._asr_text_timeout_s is not None:
-            deadlines.append(stream.no_voice_started_at + self._asr_text_timeout_s)
-            deadlines.append(stream.started_at + self._asr_text_timeout_s)
+        idle_deadline = self._session_idle_deadline()
+        if idle_deadline is not None:
+            deadlines.append(idle_deadline)
+        gap_deadline = self._input_audio_gap_deadline()
+        if gap_deadline is not None:
+            deadlines.append(gap_deadline)
+        if self._session_idle_paused():
+            deadlines.append(now + _BUSY_RECV_POLL_TIMEOUT_S)
         if not deadlines:
             return None
         return max(0.0, min(deadlines) - now)
 
-    def _expired_stream_timeout_reason(self) -> str | None:
+    def _input_audio_gap_deadline(self) -> float | None:
         stream = self._active_audio_stream
-        if stream is None:
+        if (
+            stream is None
+            or not stream.pending_gap_final
+            or self._input_audio_gap_final_timeout_s is None
+        ):
             return None
-        now = time.monotonic()
-        if self._audio_stream_idle_timeout_s is not None and now - stream.last_audio_at >= self._audio_stream_idle_timeout_s:
-            return "input_audio_idle_timeout"
-        if self._asr_text_timeout_s is not None and now - stream.no_voice_started_at >= self._asr_text_timeout_s:
-            return "no_voice_timeout"
-        return None
+        return stream.last_audio_at + self._input_audio_gap_final_timeout_s
+
+    async def _finish_input_audio_gap_if_expired(self) -> bool:
+        stream = self._active_audio_stream
+        deadline = self._input_audio_gap_deadline()
+        if stream is None or deadline is None or time.monotonic() < deadline:
+            return False
+        _LOG.info(
+            "input audio gap timeout session=%s turn=%s stream=%s bytes_len=%s",
+            stream.metadata.session_id,
+            stream.metadata.turn_id,
+            stream.metadata.stream_id,
+            stream.bytes_received,
+        )
+        await self._finish_endpoint_and_continue_stream(stream, reason="input_audio_gap_timeout")
+        return True
+
+    def _session_idle_deadline(self) -> float | None:
+        if self._idle_timeout_s is None or self._session_idle_started_at is None:
+            return None
+        return self._session_idle_started_at + self._idle_timeout_s
+
+    def _session_idle_expired(self) -> bool:
+        deadline = self._session_idle_deadline()
+        return deadline is not None and time.monotonic() >= deadline
+
+    def _session_idle_remaining_s(self) -> float | None:
+        deadline = self._session_idle_deadline()
+        if deadline is None:
+            return None
+        return max(0.0, deadline - time.monotonic())
+
+    def _session_idle_paused(self) -> bool:
+        return self._is_voice_busy() or self._is_output_turn_in_progress()
+
+    def _pause_session_idle_timer(self) -> None:
+        self._session_idle_started_at = None
+
+    def _restart_session_idle_timer(self) -> None:
+        if self._idle_timeout_s is not None:
+            self._session_idle_started_at = time.monotonic()
 
     async def _close_session_only(self, reason: str) -> None:
         """流式 ASR 主动超时只下发关闭通知，不再补额外事件。"""
@@ -599,6 +793,7 @@ class DeviceSession:
         self._active_session_id = None
         self._agent_session_key = None
         self._current_turn_id = None
+        self._clear_output_context()
 
         send_close = self._send_session_close(reason, session_id=session_id, trace_id=trace_id)
         if best_effort:
@@ -620,6 +815,7 @@ class DeviceSession:
             return
         self._active_audio_stream = None
         await self._best_effort(active_stream.asr_session.close())
+        await self._best_effort(active_stream.input_enhancer.close())
         with suppress(Exception):
             active_stream.endpoint_detector.close()
 
@@ -634,12 +830,7 @@ class DeviceSession:
         return await asyncio.wait_for(awaitable, timeout=timeout_s)
 
     def _stream_asr_text_remaining_s(self, stream: _ActiveAudioStream) -> float | None:
-        if self._asr_text_timeout_s is None:
-            return None
-        now = time.monotonic()
-        segment_remaining_s = stream.started_at + self._asr_text_timeout_s - now
-        no_voice_remaining_s = stream.no_voice_started_at + self._asr_text_timeout_s - now
-        return max(0.0, min(segment_remaining_s, no_voice_remaining_s))
+        return self._session_idle_remaining_s()
 
     def _create_buffered_streaming_asr_session(self, metadata: StreamingAsrMetadata) -> StreamingAsrSession:
         return _BufferedStreamingAsrSession(pipeline=self._pipeline, metadata=metadata)
@@ -651,9 +842,10 @@ class DeviceSession:
             metadata=metadata,
             asr_session=self._streaming_asr_factory(metadata),
             endpoint_detector=self._endpoint_detector_factory(self.audio_config.input),
+            input_enhancer=self._input_audio_enhancer_factory(self.audio_config.input),
             started_at=now,
-            no_voice_started_at=now,
             last_audio_at=now,
+            created_during_output=self._is_output_turn_in_progress(),
         )
 
     def _ai_streaming_asr_metadata(self, *, trace_id: str | None) -> StreamingAsrMetadata:
@@ -672,14 +864,36 @@ class DeviceSession:
             ),
         )
 
+    def _wake_turn_metadata(self, *, session_id: str, turn_id: str, trace_id: str | None) -> StreamingAsrMetadata:
+        input_config = self.audio_config.input
+        return StreamingAsrMetadata(
+            session_id=session_id,
+            turn_id=turn_id,
+            stream_id="wake_start",
+            trace_id=trace_id,
+            upload=AudioUploadInfo(
+                audio_format=input_config.format,
+                sample_rate=input_config.sample_rate,
+                channels=input_config.channels,
+                bits_per_sample=input_config.bits_per_sample,
+            ),
+        )
+
     async def _voice_worker(self) -> None:
         while True:
             job = await self._voice_jobs.get()
             self._voice_busy = True
             try:
+                if job.ready is not None:
+                    await job.ready.wait()
                 if job.transcript is not None and job.turn_id is not None:
                     await self._run_stream_transcript_turn(
                         transcript=job.transcript,
+                        turn_id=job.turn_id,
+                        trace_id=job.trace_id,
+                    )
+                elif job.wake_greeting and job.turn_id is not None:
+                    await self._run_wake_greeting_turn(
                         turn_id=job.turn_id,
                         trace_id=job.trace_id,
                     )
@@ -692,6 +906,8 @@ class DeviceSession:
                 if job.turn_id is not None and self._current_turn_id == job.turn_id:
                     self._current_turn_id = None
                 self._voice_busy = False
+                if self.is_active and self._session_idle_started_at is None and not self._is_output_turn_in_progress():
+                    self._restart_session_idle_timer()
                 self._voice_jobs.task_done()
 
     async def _run_transcript_turn(
@@ -706,9 +922,10 @@ class DeviceSession:
         # 阶段 1：ASR final 文本先做本地控制词路由，控制类文本不进入 Agent/TTS。
         route = route_pre_agent_text(transcript)
         _LOG.info(
-            "%s turn route turn_id=%s route_ms=%s should_call_agent=%s intent=%s reason=%s user_text=%s",
+            "%s turn route turn_id=%s agent_session_key=%s route_ms=%s should_call_agent=%s intent=%s reason=%s user_text=%s",
             source,
             turn_id,
+            self._agent_session_key,
             _elapsed_ms(turn_started),
             route.should_call_agent,
             route.intent_type,
@@ -716,15 +933,21 @@ class DeviceSession:
             route.user_text,
         )
         if not route.should_call_agent:
-            if route.intent_type == "end_session":
-                await self._send_ai_session_close_and_close(
-                    "client_request",
-                    trace_id=trace_id,
-                    best_effort=False,
-                    cancel_worker=False,
-                )
-                return
-            await self._send_turn_done_if_active(turn_id, trace_id, turn_started)
+            await self._execute_local_route_control(route, turn_id=turn_id, trace_id=trace_id, turn_started=turn_started)
+            return
+
+        probe_result = await self._classify_control_intent_if_needed(
+            route.user_text,
+            turn_id=turn_id,
+            trace_id=trace_id,
+        )
+        if probe_result is not None and probe_result.route == "control" and probe_result.control_id is not None:
+            await self._execute_control_intent(
+                probe_result.control_id,
+                turn_id=turn_id,
+                trace_id=trace_id,
+                turn_started=turn_started,
+            )
             return
 
         async def send_chunk(chunk: PipelineAudioChunk) -> None:
@@ -760,6 +983,68 @@ class DeviceSession:
         )
         await self._send_turn_done_if_active(turn_id, trace_id, turn_started)
 
+    async def _classify_control_intent_if_needed(
+        self,
+        user_text: str,
+        *,
+        turn_id: str,
+        trace_id: str | None,
+    ) -> ControlProbeResult | None:
+        if self._control_intent_classifier is None:
+            return None
+        if not should_probe_control_intent(user_text):
+            return None
+        session_id = self._active_session_id
+        if session_id is None:
+            return None
+        try:
+            return await self._control_intent_classifier.classify(
+                user_text=user_text,
+                device_id=self.device_id,
+                session_id=session_id,
+                turn_id=turn_id,
+                trace_id=trace_id,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOG.info("control probe fallback: classifier_error turn_id=%s", turn_id)
+            return ControlProbeResult(route="normal", control_id=None, text=None, reason="classifier_error")
+
+    async def _execute_local_route_control(
+        self,
+        route: PreAgentRouteResult,
+        *,
+        turn_id: str,
+        trace_id: str | None,
+        turn_started: float,
+    ) -> None:
+        await self._execute_control_intent(
+            _control_id_from_route(route),
+            turn_id=turn_id,
+            trace_id=trace_id,
+            turn_started=turn_started,
+        )
+
+    async def _execute_control_intent(
+        self,
+        control_id: str,
+        *,
+        turn_id: str,
+        trace_id: str | None,
+        turn_started: float,
+    ) -> None:
+        _LOG.info("control execute: control_id=%s turn_id=%s", control_id, turn_id)
+        if control_id == "end_session":
+            await self._send_ai_session_close_and_close(
+                "client_request",
+                trace_id=trace_id,
+                best_effort=False,
+                cancel_worker=False,
+            )
+            return
+        await self._send_turn_done_if_active(turn_id, trace_id, turn_started)
+
     async def _run_stream_transcript_turn(self, *, transcript: str, turn_id: str, trace_id: str | None) -> None:
         turn_started = time.monotonic()
         try:
@@ -776,8 +1061,122 @@ class DeviceSession:
             _LOG.info("stream transcript turn failed: code=%s message=%s", exc.code, exc.message)
             await self._send_error(exc.code, exc.message, turn_id=turn_id, trace_id=trace_id)
 
+    async def _run_wake_greeting_turn(self, *, turn_id: str, trace_id: str | None) -> None:
+        turn_started = time.monotonic()
+
+        async def send_chunk(chunk: PipelineAudioChunk) -> None:
+            await self._send_chunk_if_active(
+                chunk,
+                turn_id=turn_id,
+                trace_id=trace_id,
+                turn_elapsed_ms=_elapsed_ms(turn_started),
+            )
+
+        async def send_reply_text(text: str, *, kind: str, chunk_index: int) -> None:
+            await self._send_reply_text_if_active(
+                text,
+                kind=kind,
+                chunk_index=chunk_index,
+                turn_id=turn_id,
+                trace_id=trace_id,
+                turn_elapsed_ms=_elapsed_ms(turn_started),
+            )
+
+        try:
+            await self._pipeline.run_wake_turn(
+                device_id=self.device_id,
+                session_id=self._active_session_id or "",
+                agent_session_key=self._agent_session_key or "",
+                turn_id=turn_id,
+                trace_id=trace_id,
+                send_chunk=send_chunk,
+                send_reply_text=send_reply_text,
+            )
+            await self._send_turn_done_if_active(turn_id, trace_id, turn_started)
+        except PipelineError as exc:
+            if exc.code == "turn_cancelled" and (self._closed or not self._is_current_turn(turn_id)):
+                return
+            _LOG.info("wake greeting turn failed: code=%s message=%s", exc.code, exc.message)
+            await self._send_error(exc.code, exc.message, turn_id=turn_id, trace_id=trace_id)
+
     def _is_current_turn(self, turn_id: str) -> bool:
         return not self._closed and self._current_turn_id == turn_id and self.is_active
+
+    def _is_output_hard_muted(self) -> bool:
+        if self._output_started_at is None:
+            return False
+        return time.monotonic() - self._output_started_at < _OUTPUT_HARD_MUTE_S
+
+    def _echo_guard_ignore_reason(self, transcript: str) -> str | None:
+        if self._output_started_at is None:
+            return None
+        now = time.monotonic()
+        if now - self._output_started_at > _ECHO_GUARD_TEXT_TTL_S:
+            self._prune_recent_output_texts(now)
+            return None
+
+        normalized = _normalize_echo_text(transcript)
+        if not normalized:
+            return "empty_text"
+        if len(normalized) <= _ECHO_GUARD_SHORT_TEXT_CHARS:
+            return f"short_text:{len(normalized)}"
+
+        candidates = self._recent_output_candidates(now)
+        if not candidates:
+            return None
+        best_coverage = max((_lcs_coverage(normalized, candidate) for candidate in candidates), default=0.0)
+        if best_coverage >= _ECHO_GUARD_LCS_THRESHOLD:
+            return f"lcs_overlap:{best_coverage:.2f}"
+        return None
+
+    def _recent_output_candidates(self, now: float) -> list[str]:
+        self._prune_recent_output_texts(now)
+        candidates = [item.normalized for item in self._recent_output_texts if item.normalized]
+        combined = "".join(candidates)
+        if combined:
+            candidates.append(combined)
+        return candidates
+
+    def _prune_recent_output_texts(self, now: float) -> None:
+        self._recent_output_texts = [
+            item for item in self._recent_output_texts if now - item.sent_at <= _ECHO_GUARD_TEXT_TTL_S
+        ][-_ECHO_GUARD_MAX_TEXTS:]
+
+    def _reset_output_context_for_turn(self, turn_id: str | None) -> None:
+        self._output_started_at = None
+        self._output_turn_id = turn_id
+        self._output_turn_done = False
+        self._recent_output_texts.clear()
+
+    def _clear_output_context(self) -> None:
+        self._output_started_at = None
+        self._output_turn_id = None
+        self._output_turn_done = False
+        self._recent_output_texts.clear()
+
+    async def _mark_output_started_if_needed(self, turn_id: str | None) -> None:
+        if self._output_started_at is not None and self._output_turn_id == turn_id:
+            return
+        self._output_started_at = time.monotonic()
+        self._output_turn_id = turn_id
+        self._output_turn_done = False
+        await self._drop_active_audio_stream()
+
+    def _is_output_turn_in_progress(self) -> bool:
+        return (
+            self._output_started_at is not None
+            and self._output_turn_id is not None
+            and self._current_turn_id == self._output_turn_id
+            and not self._output_turn_done
+        )
+
+    def _remember_output_text(self, turn_id: str | None, text: str) -> None:
+        normalized = _normalize_echo_text(text)
+        if not normalized:
+            return
+        now = time.monotonic()
+        self._recent_output_texts.append(_RecentOutputText(turn_id=turn_id, normalized=normalized, sent_at=now))
+        self._prune_recent_output_texts(now)
 
     async def _send_chunk_if_active(
         self,
@@ -809,6 +1208,11 @@ class DeviceSession:
             _elapsed_ms(turn_started),
         )
         await self._send_turn_done(turn_id=turn_id, trace_id=trace_id)
+        self._output_turn_done = True
+        self._restart_session_idle_timer()
+        active_stream = self._active_audio_stream
+        if active_stream is not None and active_stream.created_during_output:
+            await self._drop_active_audio_stream(active_stream)
 
     async def _send_reply_text_if_active(
         self,
@@ -842,6 +1246,8 @@ class DeviceSession:
                 "text": text,
             }
         )
+        await self._mark_output_started_if_needed(turn_id)
+        self._remember_output_text(turn_id, text)
         return True
 
     async def _send_pcm_chunk(
@@ -863,6 +1269,7 @@ class DeviceSession:
         )
         async with self._send_lock:
             await self._transport.send_binary(chunk.pcm_bytes)
+        await self._mark_output_started_if_needed(turn_id)
 
     async def _send_turn_new(self, metadata: StreamingAsrMetadata, *, turn_id: str, text: str) -> None:
         await self._send_json(
@@ -962,18 +1369,35 @@ def _public_error_code(code: str) -> str:
 
 
 def _error_scope(code: str) -> str:
-    if code in {"invalid_json", "invalid_frame_type", "expected_session_start", "unsupported_protocol_version", "invalid_session_start", "unsupported_message_type", "internal_error"}:
+    if code in {
+        "invalid_json",
+        "invalid_frame_type",
+        "expected_session_start",
+        "unsupported_protocol_version",
+        "invalid_session_start",
+        "invalid_media_config",
+        "unsupported_message_type",
+        "internal_error",
+    }:
         return "connection"
     if code == "turn_not_found":
         return "turn"
     return "session"
 
 
+def _control_id_from_route(route: PreAgentRouteResult) -> str:
+    if route.intent_type == "end_session":
+        return "end_session"
+    if route.intent_type == "stop":
+        return "stop_output"
+    if route.intent_type == "device_action" and route.device_action_hint is not None:
+        return route.device_action_hint
+    return route.intent_type
+
+
 def _session_close_reason(reason: str) -> str:
     return {
         "idle_timeout": "input_audio_idle_timeout",
-        "audio_stream_idle_timeout": "input_audio_idle_timeout",
-        "asr_text_timeout": "no_voice_timeout",
         "session_replaced": "server_shutdown",
     }.get(reason, reason)
 

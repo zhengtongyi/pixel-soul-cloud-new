@@ -21,6 +21,10 @@ class AgentClientConfig:
     streaming: bool | None = None
     hermes_profile: str | None = None
     hermes_port: int | None = None
+    warmup_interval_s: float | None = None
+    warmup_timeout_s: float | None = None
+    warmup_text: str | None = None
+    warmup_agent_session_key: str | None = None
 
 
 def create_agent_client(config: AgentClientConfig | None = None) -> AgentClient:
@@ -39,6 +43,14 @@ def create_agent_client(config: AgentClientConfig | None = None) -> AgentClient:
                 streaming=config.streaming if config.streaming is not None else default_config.streaming,
                 hermes_profile=config.hermes_profile if config.hermes_profile is not None else default_config.hermes_profile,
                 hermes_port=config.hermes_port if config.hermes_port is not None else default_config.hermes_port,
+                warmup_interval_s=config.warmup_interval_s if config.warmup_interval_s is not None else default_config.warmup_interval_s,
+                warmup_timeout_s=config.warmup_timeout_s if config.warmup_timeout_s is not None else default_config.warmup_timeout_s,
+                warmup_text=config.warmup_text if config.warmup_text is not None else default_config.warmup_text,
+                warmup_agent_session_key=(
+                    config.warmup_agent_session_key
+                    if config.warmup_agent_session_key is not None
+                    else default_config.warmup_agent_session_key
+                ),
             )
         )
     if provider in {"mock", "mock_agent", "mock-agent"}:

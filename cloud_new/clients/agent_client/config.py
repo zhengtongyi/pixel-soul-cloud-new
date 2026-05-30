@@ -46,6 +46,10 @@ def load_agent_client_config(path: str | Path | None = None) -> AgentClientConfi
         streaming=_optional_bool(provider_payload.get("streaming")),
         hermes_profile=_optional_str(hermes_payload.get("profile")) if isinstance(hermes_payload, dict) else None,
         hermes_port=_optional_int(hermes_payload.get("port")) if isinstance(hermes_payload, dict) else None,
+        warmup_interval_s=_optional_float(provider_payload.get("warmup_interval_s")),
+        warmup_timeout_s=_optional_float(provider_payload.get("warmup_timeout_s")),
+        warmup_text=_optional_str(provider_payload.get("warmup_text")),
+        warmup_agent_session_key=_optional_str(provider_payload.get("warmup_agent_session_key")),
     )
 
 

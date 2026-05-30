@@ -20,6 +20,7 @@
       "max_queue_size": 1,
       "timeout_s": 240,
       "warmup_interval_s": 10,
+      "warmup_text": "1",
       "voices": {
         "voice0_template": {
           "refer_wav_path": "voice/voice0_template.wav",

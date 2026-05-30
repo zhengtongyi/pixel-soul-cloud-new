@@ -46,6 +46,7 @@ class TtsClientConfig:
     sample_steps: int | None = None
     if_sr: bool | None = None
     warmup_interval_s: float | None = None
+    warmup_text: str | None = None
 
 
 def create_tts_client(config: TtsClientConfig | None = None) -> TtsClient:
@@ -98,6 +99,7 @@ def create_tts_client(config: TtsClientConfig | None = None) -> TtsClient:
                 max_queue_size=config.max_queue_size if config.max_queue_size is not None else default_config.max_queue_size,
                 timeout_s=config.timeout_s if config.timeout_s is not None else default_config.timeout_s,
                 warmup_interval_s=config.warmup_interval_s if config.warmup_interval_s is not None else default_config.warmup_interval_s,
+                warmup_text=config.warmup_text if config.warmup_text is not None else default_config.warmup_text,
                 voices=default_config.voices,
             )
         )

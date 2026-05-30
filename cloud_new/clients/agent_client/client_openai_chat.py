@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
+import logging
 import os
 import socket
 import time
@@ -23,10 +25,14 @@ from .errors import (
     AgentUnsupportedFeatureError,
 )
 from .time_utils import now_ms
-from .types import AgentProviderInfo, AgentRequest, AgentResult, AgentStreamEvent, AgentTiming
+from .types import AgentProviderInfo, AgentRequest, AgentRequestMetadata, AgentResult, AgentStreamEvent, AgentTiming
 from .validation import validate_agent_request, validate_agent_result_text
 
+AGENT_CLIENT_ENV_PATH = Path(__file__).resolve().parent / ".env"
 AGENT_ENV_PATH = Path(__file__).resolve().parents[2] / "configs" / "agent.env"
+_LOG = logging.getLogger(__name__)
+_WARMUP_TEXT = "只回复数字 1，不要解释，不要添加标点。"
+_WARMUP_AGENT_SESSION_KEY = "pixel_soul_agent_warmup"
 
 
 @dataclass(frozen=True)
@@ -40,6 +46,10 @@ class OpenAIChatAgentConfig:
     streaming: bool = True
     hermes_profile: str | None = "deepseek-v4-flash"
     hermes_port: int | None = 8645
+    warmup_interval_s: float = 10.0
+    warmup_timeout_s: float = 15.0
+    warmup_text: str = _WARMUP_TEXT
+    warmup_agent_session_key: str = _WARMUP_AGENT_SESSION_KEY
 
 
 class OpenAIChatAgentClient:
@@ -48,10 +58,18 @@ class OpenAIChatAgentClient:
     def __init__(self, config: OpenAIChatAgentConfig | None = None) -> None:
         self.config = config or OpenAIChatAgentConfig()
         self._validate_config()
+        self._closing = False
+        self._warmup_task: asyncio.Task[None] | None = None
+        self._request_in_progress = False
+        self._activity_seen_since_last_tick = False
 
     async def run(self, request_obj: AgentRequest) -> AgentResult:
         validate_agent_request(request_obj, provider=self.provider, max_text_chars=self.config.max_text_chars)
-        return await asyncio.to_thread(self._run_sync, request_obj)
+        self._mark_real_request_started()
+        try:
+            return await asyncio.to_thread(self._run_sync, request_obj)
+        finally:
+            self._mark_real_request_finished()
 
     async def stream(self, request_obj: AgentRequest) -> AsyncIterator[AgentStreamEvent]:
         if not self.config.streaming:
@@ -61,6 +79,7 @@ class OpenAIChatAgentClient:
                 provider=self.provider,
             )
         validate_agent_request(request_obj, provider=self.provider, max_text_chars=self.config.max_text_chars)
+        self._mark_real_request_started()
         iterator = self._stream_sync(request_obj)
         try:
             while True:
@@ -69,17 +88,31 @@ class OpenAIChatAgentClient:
                     break
                 yield event_obj
         finally:
-            close = getattr(iterator, "close", None)
-            if close is not None:
-                try:
-                    close()
-                except ValueError as exc:
-                    # 取消 turn 时 next() 可能仍在后台线程读 SSE；此时 close 会报 generator already executing。
-                    if "generator already executing" not in str(exc):
-                        raise
+            try:
+                close = getattr(iterator, "close", None)
+                if close is not None:
+                    try:
+                        close()
+                    except ValueError as exc:
+                        # 取消 turn 时 next() 可能仍在后台线程读 SSE；此时 close 会报 generator already executing。
+                        if "generator already executing" not in str(exc):
+                            raise
+            finally:
+                self._mark_real_request_finished()
 
     async def close(self, *, drain: bool = True, timeout_s: float = 10.0) -> None:
+        self._closing = True
+        if self._warmup_task is not None and not self._warmup_task.done():
+            self._warmup_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._warmup_task
         return None
+
+    def start_background_tasks(self) -> None:
+        if self._closing:
+            return
+        if self.config.warmup_interval_s > 0 and (self._warmup_task is None or self._warmup_task.done()):
+            self._warmup_task = asyncio.create_task(self._warmup_loop())
 
     def _validate_config(self) -> None:
         if not self.config.base_url.strip():
@@ -95,6 +128,58 @@ class OpenAIChatAgentClient:
             raise AgentInputError(AGENT_INVALID_CONFIG, "openai_chat timeout_s must be > 0", provider=self.provider)
         if self.config.hermes_port is not None and self.config.hermes_port <= 0:
             raise AgentInputError(AGENT_INVALID_CONFIG, "openai_chat hermes_port must be > 0", provider=self.provider)
+        if self.config.warmup_interval_s < 0:
+            raise AgentInputError(AGENT_INVALID_CONFIG, "openai_chat warmup_interval_s must be >= 0", provider=self.provider)
+        if self.config.warmup_timeout_s <= 0:
+            raise AgentInputError(AGENT_INVALID_CONFIG, "openai_chat warmup_timeout_s must be > 0", provider=self.provider)
+        if self.config.warmup_interval_s > 0 and not self.config.warmup_text.strip():
+            raise AgentInputError(AGENT_INVALID_CONFIG, "openai_chat warmup_text must be configured", provider=self.provider)
+        if self.config.warmup_interval_s > 0 and not self.config.warmup_agent_session_key.strip():
+            raise AgentInputError(
+                AGENT_INVALID_CONFIG,
+                "openai_chat warmup_agent_session_key must be configured",
+                provider=self.provider,
+            )
+
+    def _mark_real_request_started(self) -> None:
+        self._request_in_progress = True
+        self._activity_seen_since_last_tick = True
+
+    def _mark_real_request_finished(self) -> None:
+        self._request_in_progress = False
+
+    async def _warmup_loop(self) -> None:
+        while not self._closing:
+            await asyncio.sleep(self.config.warmup_interval_s)
+            if self._closing:
+                return
+            await self._try_warmup_once()
+
+    async def _try_warmup_once(self) -> None:
+        if self._request_in_progress:
+            return
+        if self._activity_seen_since_last_tick:
+            self._activity_seen_since_last_tick = False
+            return
+        request_obj = AgentRequest(
+            user_text=self.config.warmup_text,
+            metadata=AgentRequestMetadata(
+                device_id="agent_warmup",
+                session_id="agent_warmup",
+                turn_id="agent_warmup",
+                agent_session_key=self.config.warmup_agent_session_key,
+                trace_id="agent_warmup",
+            ),
+            timeout_s=self.config.warmup_timeout_s,
+            max_tokens=1,
+        )
+        started_at = time.monotonic()
+        try:
+            await asyncio.to_thread(self._run_sync, request_obj)
+        except Exception as exc:
+            _LOG.warning("openai_chat agent warmup failed: %s", exc)
+            return
+        _LOG.info("openai_chat agent warmup done elapsed_ms=%s", int((time.monotonic() - started_at) * 1000))
 
     def _run_sync(self, request_obj: AgentRequest) -> AgentResult:
         started_at_ms = now_ms()
@@ -260,11 +345,14 @@ class OpenAIChatAgentClient:
         content = request_obj.user_text.strip()
         if request_obj.agent_hint and request_obj.agent_hint.strip():
             content = f"{content}\n\n[Agent hint]\n{request_obj.agent_hint.strip()}"
-        return {
+        payload: dict[str, Any] = {
             "model": _effective_model(request_obj, self.config.model),
             "messages": [{"role": "user", "content": content}],
             "stream": stream,
-        }, headers
+        }
+        if request_obj.max_tokens is not None:
+            payload["max_tokens"] = request_obj.max_tokens
+        return payload, headers
 
 
 def _next_stream_event(iterator: Iterator[AgentStreamEvent]) -> AgentStreamEvent | None:
@@ -288,13 +376,13 @@ def _resolve_api_key(api_key_env: str | None) -> str | None:
     value = os.environ.get(api_key_env)
     if value:
         return value
-    env_path = AGENT_ENV_PATH
-    try:
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            if line.startswith(f"{api_key_env}="):
-                return line.split("=", 1)[1].strip() or None
-    except FileNotFoundError:
-        return None
+    for env_path in (AGENT_CLIENT_ENV_PATH, AGENT_ENV_PATH):
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                if line.startswith(f"{api_key_env}="):
+                    return line.split("=", 1)[1].strip() or None
+        except FileNotFoundError:
+            continue
     return None
 
 

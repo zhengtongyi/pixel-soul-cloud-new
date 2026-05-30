@@ -15,11 +15,13 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
         asr_client = object()
         agent_client = object()
         tts_client = object()
+        llm_client = object()
         session_factory = create_device_session_factory(
             asr_client=asr_client,
             agent_client=agent_client,
             tts_client=tts_client,
-            pipeline_config=VoicePipelineConfig(min_sentence_chars=3),
+            llm_client=llm_client,
+            pipeline_config=VoicePipelineConfig(max_sentence_chars=80),
         )
 
         first = session_factory(
@@ -45,6 +47,7 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(second._pipeline._asr_client, asr_client)
         self.assertIs(first._pipeline._agent_client, agent_client)
         self.assertIs(first._pipeline._tts_client, tts_client)
+        self.assertIs(first._control_intent_classifier._llm_client, llm_client)
         self.assertEqual(first.audio_config.input.format, "pcm_s16le")
         self.assertEqual(second.audio_config.input.format, "wav")
         self.assertEqual(second._pipeline._config.target_sample_rate, 24000)
@@ -76,6 +79,16 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(calls, ["started"])
 
+    async def test_create_gateway_startup_hooks_include_agent_and_tts_clients(self) -> None:
+        agent_client = StartableClient("agent")
+        tts_client = StartableClient("tts")
+        gateway = create_gateway(asr_client=object(), agent_client=agent_client, tts_client=tts_client)
+
+        await gateway.start()
+
+        self.assertEqual(agent_client.calls, ["agent"])
+        self.assertEqual(tts_client.calls, ["tts"])
+
     async def test_create_gateway_defaults_idle_timeout_to_45_seconds(self) -> None:
         gateway = create_gateway(asr_client=object(), agent_client=object(), tts_client=object())
 
@@ -97,6 +110,7 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("cloud_new.app.factory.create_asr_client_from_config_file", return_value=asr_client) as create_asr,
             patch("cloud_new.app.factory.create_agent_client_from_config_file", return_value=agent_client) as create_agent,
+            patch("cloud_new.app.factory.create_llm_client_from_config_file", return_value=object()) as create_llm,
             patch("cloud_new.app.factory.create_tts_client_from_config_file", return_value=tts_client) as create_tts,
         ):
             gateway = create_gateway_from_config_files(
@@ -109,6 +123,7 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
 
         create_asr.assert_called_once_with(asr_path)
         create_agent.assert_called_once_with(agent_path)
+        create_llm.assert_called_once_with(agent_path)
         create_tts.assert_called_once_with(tts_path)
         self.assertIsInstance(gateway, Gateway)
 
@@ -122,10 +137,42 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(session._pipeline._agent_client, agent_client)
         self.assertIs(session._pipeline._tts_client, tts_client)
 
+    async def test_create_gateway_from_config_files_prefers_explicit_llm_config_path(self) -> None:
+        asr_client = object()
+        agent_client = object()
+        tts_client = object()
+        agent_path = Path("agent.json")
+        llm_path = Path("llm.json")
+
+        with (
+            patch("cloud_new.app.factory.create_asr_client_from_config_file", return_value=asr_client),
+            patch("cloud_new.app.factory.create_agent_client_from_config_file", return_value=agent_client),
+            patch("cloud_new.app.factory.create_llm_client_from_config_file", return_value=object()) as create_llm,
+            patch("cloud_new.app.factory.create_tts_client_from_config_file", return_value=tts_client),
+        ):
+            create_gateway_from_config_files(agent_config_path=agent_path, llm_config_path=llm_path)
+
+        create_llm.assert_called_once_with(llm_path)
+
+    async def test_create_gateway_from_config_files_prefers_llm_config_env_over_agent_fallback(self) -> None:
+        agent_path = Path("agent.json")
+
+        with (
+            patch.dict("os.environ", {"PIXEL_SOUL_LLM_CONFIG": "llm-env.json"}),
+            patch("cloud_new.app.factory.create_asr_client_from_config_file", return_value=object()),
+            patch("cloud_new.app.factory.create_agent_client_from_config_file", return_value=object()),
+            patch("cloud_new.app.factory.create_llm_client_from_config_file", return_value=object()) as create_llm,
+            patch("cloud_new.app.factory.create_tts_client_from_config_file", return_value=object()),
+        ):
+            create_gateway_from_config_files(agent_config_path=agent_path)
+
+        create_llm.assert_called_once_with(None)
+
     async def test_create_gateway_from_config_files_defaults_idle_timeout_to_45_seconds(self) -> None:
         with (
             patch("cloud_new.app.factory.create_asr_client_from_config_file", return_value=object()),
             patch("cloud_new.app.factory.create_agent_client_from_config_file", return_value=object()),
+            patch("cloud_new.app.factory.create_llm_client_from_config_file", return_value=object()),
             patch("cloud_new.app.factory.create_tts_client_from_config_file", return_value=object()),
         ):
             gateway = create_gateway_from_config_files()
@@ -136,6 +183,7 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("cloud_new.app.factory.create_asr_client_from_config_file", return_value=object()),
             patch("cloud_new.app.factory.create_agent_client_from_config_file", return_value=object()),
+            patch("cloud_new.app.factory.create_llm_client_from_config_file", return_value=object()),
             patch("cloud_new.app.factory.create_tts_client_from_config_file", return_value=object()),
         ):
             gateway = create_gateway_from_config_files(idle_timeout_s=None)
@@ -152,6 +200,7 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
             patch.dict("os.environ", {"PIXEL_SOUL_ASR_STREAMING": "1"}),
             patch("cloud_new.app.factory.create_asr_client_from_config_file", return_value=asr_client),
             patch("cloud_new.app.factory.create_agent_client_from_config_file", return_value=agent_client),
+            patch("cloud_new.app.factory.create_llm_client_from_config_file", return_value=object()),
             patch("cloud_new.app.factory.create_tts_client_from_config_file", return_value=tts_client),
             patch(
                 "cloud_new.app.factory.load_asr_client_config",
@@ -198,6 +247,15 @@ class FakeGatewayWebSocket:
 
     async def close(self) -> None:
         self.closed = True
+
+
+class StartableClient:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.calls: list[str] = []
+
+    def start_background_tasks(self) -> None:
+        self.calls.append(self.name)
 
 
 def session_start_payload() -> dict[str, object]:

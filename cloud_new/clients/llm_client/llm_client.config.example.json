@@ -1,0 +1,13 @@
+{
+  "default_provider": "openai_chat",
+  "providers": {
+    "openai_chat": {
+      "url": "http://127.0.0.1:8645/v1/chat/completions",
+      "model": "deepseek-v4-flash",
+      "api_key_env": "API_SERVER_KEY",
+      "timeout_s": 5.0,
+      "temperature": 0.0,
+      "max_tokens": 120
+    }
+  }
+}

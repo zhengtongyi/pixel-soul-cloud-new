@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import threading
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -26,8 +27,8 @@ from .validation import validate_audio_ref, validate_tts_request
 
 
 _LOG = logging.getLogger(__name__)
-_WARMUP_TEXT = "你好"
 _STREAM_READ_SIZE = 65536
+_WARMUP_TEXT = "1"
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,7 @@ class GptSovitsApiTtsConfig:
     max_queue_size: int = 1
     timeout_s: float = 240.0
     warmup_interval_s: float = 10.0
+    warmup_text: str = _WARMUP_TEXT
     voices: dict[str, GptSovitsVoicePreset] = field(default_factory=dict)
 
 
@@ -84,7 +86,8 @@ class GptSovitsApiTtsClient:
         self._warmup_task: asyncio.Task[None] | None = None
         self._closing = False
         self._request_lock = asyncio.Lock()
-        self._last_provider_job_at_ms = now_ms() - int(self.config.warmup_interval_s * 1000)
+        self._request_in_progress = False
+        self._activity_seen_since_last_tick = False
 
     async def synthesize(self, request_obj: TtsRequest) -> TtsResult:
         if self._closing:
@@ -96,6 +99,7 @@ class GptSovitsApiTtsClient:
 
         validate_tts_request(request_obj, provider=self.provider, max_text_chars=self.config.max_text_chars)
         self._ensure_worker()
+        self._mark_real_request_started()
 
         loop = asyncio.get_running_loop()
         future: asyncio.Future[TtsResult] = loop.create_future()
@@ -103,19 +107,20 @@ class GptSovitsApiTtsClient:
 
         assert self._queue is not None
         try:
-            self._queue.put_nowait(job)
-        except asyncio.QueueFull as exc:
-            raise TtsProviderError(
-                TTS_PROVIDER_BUSY,
-                "gpt_sovits_api TTS queue is full",
-                provider=self.provider,
-            ) from exc
-
-        try:
+            try:
+                self._queue.put_nowait(job)
+            except asyncio.QueueFull as exc:
+                raise TtsProviderError(
+                    TTS_PROVIDER_BUSY,
+                    "gpt_sovits_api TTS queue is full",
+                    provider=self.provider,
+                ) from exc
             return await future
         except asyncio.CancelledError:
             future.cancel()
             raise
+        finally:
+            self._mark_real_request_finished()
 
     async def stream_synthesize(self, request_obj: TtsRequest) -> AsyncIterator[TtsAudioRef]:
         if self._closing:
@@ -131,6 +136,7 @@ class GptSovitsApiTtsClient:
 
         _voice_id, preset = self._select_voice_preset(request_obj)
         payload = self._build_streaming_payload(request_obj, preset)
+        self._mark_real_request_started()
 
         # 一个句子只占用一个 provider 请求；上层可边收 raw PCM 边做连续重采样。
         async with self._request_lock:
@@ -138,7 +144,7 @@ class GptSovitsApiTtsClient:
                 async for chunk in self._stream_audio_refs(payload):
                     yield chunk
             finally:
-                self._last_provider_job_at_ms = now_ms()
+                self._mark_real_request_finished()
 
     async def close(self, *, drain: bool = True, timeout_s: float = 10.0) -> None:
         self._closing = True
@@ -195,6 +201,12 @@ class GptSovitsApiTtsClient:
                 "gpt_sovits_api warmup_interval_s must be >= 0",
                 provider=self.provider,
             )
+        if self.config.warmup_interval_s > 0 and not self.config.warmup_text.strip():
+            raise TtsInputError(
+                TTS_INVALID_CONFIG,
+                "gpt_sovits_api warmup_text must be configured",
+                provider=self.provider,
+            )
         if not self.config.default_voice_id:
             raise TtsInputError(
                 TTS_INVALID_CONFIG,
@@ -233,6 +245,13 @@ class GptSovitsApiTtsClient:
                     provider=self.provider,
                 )
 
+    def _mark_real_request_started(self) -> None:
+        self._request_in_progress = True
+        self._activity_seen_since_last_tick = True
+
+    def _mark_real_request_finished(self) -> None:
+        self._request_in_progress = False
+
     def _ensure_worker(self) -> None:
         if self._queue is None:
             self._queue = asyncio.Queue(maxsize=self.config.max_queue_size)
@@ -265,17 +284,17 @@ class GptSovitsApiTtsClient:
 
     async def _warmup_loop(self) -> None:
         while not self._closing:
-            interval_ms = int(self.config.warmup_interval_s * 1000)
-            elapsed_ms = now_ms() - self._last_provider_job_at_ms
-            sleep_s = max((interval_ms - elapsed_ms) / 1000, 0.1)
-            await asyncio.sleep(sleep_s)
-            if self._closing or now_ms() - self._last_provider_job_at_ms < interval_ms:
-                continue
+            await asyncio.sleep(self.config.warmup_interval_s)
+            if self._closing:
+                return
             await self._try_warmup_once()
 
     async def _try_warmup_once(self) -> None:
         # 保温是低优先级后台作业：真实队列或正在执行的请求永远优先。
-        if self._request_lock.locked() or (self._queue is not None and not self._queue.empty()):
+        if self._request_in_progress or self._request_lock.locked() or (self._queue is not None and not self._queue.empty()):
+            return
+        if self._activity_seen_since_last_tick:
+            self._activity_seen_since_last_tick = False
             return
         async with self._request_lock:
             if self._queue is not None and not self._queue.empty():
@@ -293,27 +312,18 @@ class GptSovitsApiTtsClient:
             )
 
     def _run_stream_warmup_sync(self) -> int:
-        try:
-            request_obj = TtsRequest(
-                text=_WARMUP_TEXT,
-                output=TtsOutputConfig(mode="bytes", preferred_format="raw"),
-                trace_id="gpt_sovits_warmup",
-            )
-            _voice_id, preset = self._select_voice_preset(request_obj)
-            payload = self._build_streaming_payload(request_obj, preset)
-            total = 0
-            stop_requested = threading.Event()
-            for data in self._iter_tts_stream_sync(payload, stop_requested):
-                total += len(data)
-            return total
-        finally:
-            self._last_provider_job_at_ms = now_ms()
+        request_obj = TtsRequest(
+            text=self.config.warmup_text,
+            output=TtsOutputConfig(mode="bytes", preferred_format="raw"),
+            trace_id="gpt_sovits_warmup",
+        )
+        _voice_id, preset = self._select_voice_preset(request_obj)
+        payload = self._build_payload(request_obj, preset)
+        audio_bytes, _response_content_type = self._post_tts(payload)
+        return len(audio_bytes)
 
     def _run_provider_job_sync(self, job: _TtsJob) -> TtsResult:
-        try:
-            return self._synthesize_sync(job)
-        finally:
-            self._last_provider_job_at_ms = now_ms()
+        return self._synthesize_sync(job)
 
     def _synthesize_sync(self, job: _TtsJob) -> TtsResult:
         request_obj = job.request
@@ -353,27 +363,32 @@ class GptSovitsApiTtsClient:
         )
 
     def _build_payload(self, request_obj: TtsRequest, preset: GptSovitsVoicePreset) -> dict[str, Any]:
+        preferred_format = (request_obj.output.preferred_format or self.config.default_format or "wav").strip().lower()
+        media_type = "raw" if preferred_format in {"raw", "pcm", "pcm_s16le", "s16le"} else "wav"
         return {
-            "refer_wav_path": preset.refer_wav_path,
-            "prompt_text": request_obj.voice.prompt_text or preset.prompt_text,
-            "prompt_language": preset.prompt_language,
             "text": request_obj.text.strip(),
-            "text_language": request_obj.voice.language or self.config.default_text_language,
-            "cut_punc": self.config.cut_punc,
+            "text_lang": request_obj.voice.language or self.config.default_text_language,
+            "ref_audio_path": _path_for_gpt_sovits_server(preset.refer_wav_path),
+            "prompt_text": request_obj.voice.prompt_text or preset.prompt_text,
+            "prompt_lang": preset.prompt_language,
             "top_k": self.config.top_k,
             "top_p": self.config.top_p,
             "temperature": self.config.temperature,
-            "speed": request_obj.voice.speed if request_obj.voice.speed is not None else self.config.speed,
-            "inp_refs": [],
+            "text_split_method": "cut5",
+            "batch_size": 1,
+            "media_type": media_type,
+            "streaming_mode": False,
+            "parallel_infer": True,
+            "speed_factor": request_obj.voice.speed if request_obj.voice.speed is not None else self.config.speed,
             "sample_steps": self.config.sample_steps,
-            "if_sr": self.config.if_sr,
+            "super_sampling": self.config.if_sr,
         }
 
     def _build_streaming_payload(self, request_obj: TtsRequest, preset: GptSovitsVoicePreset) -> dict[str, Any]:
         return {
             "text": request_obj.text.strip(),
             "text_lang": request_obj.voice.language or self.config.default_text_language,
-            "ref_audio_path": preset.refer_wav_path,
+            "ref_audio_path": _path_for_gpt_sovits_server(preset.refer_wav_path),
             "prompt_text": request_obj.voice.prompt_text or preset.prompt_text,
             "prompt_lang": preset.prompt_language,
             "text_split_method": "cut5",
@@ -500,7 +515,9 @@ class GptSovitsApiTtsClient:
         return data, content_type
 
     def _build_audio_ref(self, audio_bytes: bytes, request_obj: TtsRequest) -> TtsAudioRef:
-        audio_format = (self.config.default_format or "wav").strip().lower()
+        audio_format = (request_obj.output.preferred_format or self.config.default_format or "wav").strip().lower()
+        if audio_format in {"pcm", "pcm_s16le", "s16le"}:
+            audio_format = "raw"
         if request_obj.output.mode == "file":
             assert request_obj.output.output_dir is not None
             output_dir = Path(request_obj.output.output_dir)
@@ -509,10 +526,22 @@ class GptSovitsApiTtsClient:
             output_path = output_dir / f"tts_{uuid.uuid4().hex}{suffix}"
             output_path.write_bytes(audio_bytes)
             return TtsAudioRef(path=str(output_path), format=audio_format, mime_type=_audio_mime_type(audio_format))
+        if audio_format == "raw":
+            return TtsAudioRef(
+                bytes_data=audio_bytes,
+                format="raw",
+                mime_type=_audio_mime_type(audio_format),
+                sample_rate=32000,
+                channels=1,
+                bit_depth=16,
+            )
         return TtsAudioRef(bytes_data=audio_bytes, format=audio_format, mime_type=_audio_mime_type(audio_format))
 
     def _tts_url(self) -> str:
-        return self.config.base_url.rstrip("/") + "/"
+        base_url = self.config.base_url.rstrip("/")
+        if base_url.endswith("/tts"):
+            return base_url
+        return base_url + "/tts"
 
     def _tts_stream_url(self) -> str:
         base_url = self.config.base_url.rstrip("/")
@@ -548,6 +577,15 @@ class GptSovitsApiTtsClient:
                     )
             finally:
                 self._queue.task_done()
+
+
+def _path_for_gpt_sovits_server(path: str) -> str:
+    match = re.match(r"^([A-Za-z]):[\\/](.*)$", path)
+    if match is None:
+        return path
+    drive = match.group(1).lower()
+    rest = match.group(2).replace("\\", "/")
+    return f"/mnt/{drive}/{rest}"
 
 
 def _audio_mime_type(audio_format: str) -> str:

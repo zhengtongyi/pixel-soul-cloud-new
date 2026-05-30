@@ -10,4 +10,7 @@ stop_recorded_service gateway
 if ! GPT_SOVITS_PORT="$TTS_PORT" bash "$ROOT_DIR/cloud_new/scripts/stop_gpt_sovits_api.sh"; then
   log "GPT-SoVITS stop failed; continue stopping local stack services"
 fi
-stop_recorded_service asr
+if ! PIXEL_SOUL_ASR_PORT="$ASR_PORT" bash "$ROOT_DIR/cloud_new/scripts/stop_qwen3_asr_api.sh"; then
+  log "Qwen3 ASR stop failed"
+  exit 1
+fi

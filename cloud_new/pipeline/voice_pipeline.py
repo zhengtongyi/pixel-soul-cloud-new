@@ -3,15 +3,14 @@
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from cloud_new.audio import NormalizedAudio, StreamingPcmResampler, normalize_tts_audio
+from cloud_new.audio import NormalizedAudio, normalize_tts_audio
 from cloud_new.clients.agent_client import AgentClient, AgentClientError, AgentRequest, AgentRequestMetadata
 from cloud_new.clients.asr_client import ASR_PROVIDER_BUSY, AsrAudioMetadata, AsrClient, AsrError, AsrRequest
 from cloud_new.clients.tts_client import (
     TTS_PROVIDER_BUSY,
-    TtsAudioRef,
     TtsClient,
     TtsError,
     TtsOutputConfig,
@@ -29,8 +28,23 @@ def _elapsed_ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
 
-# 只按句末标点切 TTS；逗号、小数点不切，避免把短回复和天气数值拆碎。
-_SENTENCE_PUNCTUATION = set("。！？!?")
+def _pcm_frame_bytes(*, channels: int, bits_per_sample: int) -> int:
+    return max(1, channels * max(1, bits_per_sample // 8))
+
+
+def _pcm_duration_ms(
+    *,
+    bytes_len: int,
+    sample_rate: int,
+    channels: int,
+    bits_per_sample: int,
+) -> int:
+    bytes_per_second = max(1, sample_rate) * _pcm_frame_bytes(channels=channels, bits_per_sample=bits_per_sample)
+    return int(bytes_len * 1000 / bytes_per_second)
+
+
+# 优先按完整句标点切 TTS；逗号、小数点不切，避免把短回复和天气数值拆碎。
+_SENTENCE_PUNCTUATION = set("。！？!?；")
 _DISPLAY_EXTRA_CHARS = set(
     "，。！？、；：“”‘’（）《》〈〉【】〔〕「」『』—…·～￥％＋－＝／＃＠＆＊,.!?;:\"'()[]{}<>~+-=/#@&*%"
 )
@@ -39,7 +53,7 @@ _NOISE_TRANSCRIPT_PUNCTUATION = _TRANSCRIPT_PUNCTUATION | set(" \t\r\n\"'“”�
 _NOISE_FILLER_CHARS = set("嗯啊呃哦喔唔咳哈哼")
 _NOISE_ASCII_TEXTS = {"ah", "uh", "um", "hmm", "hm", "mm", "er", "eh"}
 _SHORT_REPLY_HINT = (
-    "请用自然口语短句回答。优先一到两句，每句10到20个汉字。"
+    "请用自然口语短句回答。优先一到两句，使用 。！？!?； 断句，每句话尽量不超过20个字符。"
     "仅使用3500常用汉字、常见口语地名设备字和常见标点，数字请改用中文数字表达。"
     "不要输出表情符号、英文、阿拉伯数字和生僻字。"
 )
@@ -99,7 +113,6 @@ class VoicePipelineConfig:
     target_sample_rate: int = 16000
     target_channels: int = 1
     target_gain_db: int = 0
-    min_sentence_chars: int = 10
     max_sentence_chars: int = 20
     warmup_user_text: str = "用户已唤醒，请给一句简短问候。"
 
@@ -214,9 +227,10 @@ class VoicePipeline:
 
             # Agent delta 粒度不稳定；句子一旦 ready 就立刻 TTS，不等待 full_text。
             _LOG.info(
-                "voice pipeline agent start session=%s turn=%s kind=%s text_len=%s hint=%s",
+                "voice pipeline agent start session=%s turn=%s agent_session_key=%s kind=%s text_len=%s hint=%s",
                 session_id,
                 turn_id,
+                agent_session_key,
                 kind,
                 len(user_text),
                 bool(agent_hint),
@@ -228,9 +242,10 @@ class VoicePipeline:
                     if delta and not first_delta_logged:
                         first_delta_logged = True
                         _LOG.info(
-                            "voice pipeline agent first_delta session=%s turn=%s elapsed_ms=%s provider_first_token_ms=%s delta_len=%s",
+                            "voice pipeline agent first_delta session=%s turn=%s agent_session_key=%s elapsed_ms=%s provider_first_token_ms=%s delta_len=%s",
                             session_id,
                             turn_id,
+                            agent_session_key,
                             _elapsed_ms(turn_started),
                             agent_event.raw.get("first_token_ms"),
                             len(delta),
@@ -240,9 +255,10 @@ class VoicePipeline:
                     diagnostics = agent_event.provider_info.raw.get("diagnostics", {}) if agent_event.provider_info else {}
                     timing = agent_event.timing
                     _LOG.info(
-                        "voice pipeline agent done session=%s turn=%s elapsed_ms=%s provider_latency_ms=%s first_token_ms=%s http_ttfb_ms=%s http_total_ms=%s full_text_len=%s",
+                        "voice pipeline agent done session=%s turn=%s agent_session_key=%s elapsed_ms=%s provider_latency_ms=%s first_token_ms=%s http_ttfb_ms=%s http_total_ms=%s full_text_len=%s",
                         session_id,
                         turn_id,
+                        agent_session_key,
                         _elapsed_ms(turn_started),
                         timing.provider_latency_ms if timing else None,
                         timing.first_token_ms if timing else None,
@@ -267,8 +283,6 @@ class VoicePipeline:
                         len(sentence),
                         sentence,
                     )
-                    if send_reply_text is not None:
-                        await send_reply_text(sentence, kind=kind, chunk_index=emitted_chunks)
                     await self._stream_sentence_to_pcm(
                         device_id=device_id,
                         session_id=session_id,
@@ -277,6 +291,7 @@ class VoicePipeline:
                         text=sentence,
                         kind=kind,
                         chunk_index=emitted_chunks,
+                        send_reply_text=send_reply_text,
                         send_chunk=send_chunk,
                     )
 
@@ -304,6 +319,7 @@ class VoicePipeline:
         device_id: str,
         session_id: str,
         agent_session_key: str,
+        turn_id: str | None = None,
         trace_id: str | None = None,
         send_chunk: ChunkSender,
         send_reply_text: ReplyTextSender | None = None,
@@ -312,7 +328,7 @@ class VoicePipeline:
             device_id=device_id,
             session_id=session_id,
             agent_session_key=agent_session_key,
-            turn_id=None,
+            turn_id=turn_id,
             trace_id=trace_id,
             user_text=self._config.warmup_user_text,
             kind="wake_greeting",
@@ -370,15 +386,17 @@ class VoicePipeline:
         for char in delta:
             if self._is_common_display_char(char):
                 sentence_chars.append(char)
-            if self._is_sentence_ready(sentence_chars, char):
+            if self._should_flush_sentence(sentence_chars, char):
                 sentence = self._flush_sentence(sentence_chars)
                 if sentence:
                     sentences.append(sentence)
         return sentences
 
-    def _is_sentence_ready(self, sentence_chars: list[str], latest_char: str) -> bool:
+    def _should_flush_sentence(self, sentence_chars: list[str], latest_char: str) -> bool:
         text_len = len("".join(sentence_chars).strip())
-        return latest_char in _SENTENCE_PUNCTUATION and text_len > 0
+        if text_len <= 0:
+            return False
+        return latest_char in _SENTENCE_PUNCTUATION or text_len >= self._config.max_sentence_chars
 
     def _flush_sentence(self, sentence_chars: list[str]) -> str | None:
         sentence = "".join(sentence_chars).strip()
@@ -415,12 +433,13 @@ class VoicePipeline:
         text: str,
         kind: str,
         chunk_index: int,
+        send_reply_text: ReplyTextSender | None,
         send_chunk: ChunkSender,
     ) -> None:
-        # 阶段 1：请求 provider 生成原始流式音频，TTS client 不知道设备 PCM 协议。
+        # 阶段 1：请求 provider 生成该短句的完整音频，TTS client 不知道设备 PCM 协议。
         tts_started = time.monotonic()
         _LOG.info(
-            "voice pipeline tts stream start session=%s turn=%s chunk_index=%s text_len=%s text=%s",
+            "voice pipeline tts synthesize start session=%s turn=%s chunk_index=%s text_len=%s text=%s",
             session_id,
             turn_id,
             chunk_index,
@@ -429,45 +448,69 @@ class VoicePipeline:
         )
         pcm_chunks = 0
         pcm_bytes = 0
-        try:
-            tts_request = self._build_tts_request(
-                text=text,
-                device_id=device_id,
-                session_id=session_id,
-                turn_id=turn_id,
-                trace_id=trace_id,
-            )
-            async for normalized in self._normalize_tts_stream(self._tts_client.stream_synthesize(tts_request)):
-                self._raise_if_cancelled()
-                if not normalized.bytes_data:
-                    continue
-                pcm_chunks += 1
-                pcm_bytes += len(normalized.bytes_data)
-                await send_chunk(
-                    PipelineAudioChunk(
-                        kind=kind,
-                        text=text,
-                        chunk_index=chunk_index,
-                        pcm_bytes=normalized.bytes_data,
-                        audio_format=normalized.format,
+        reply_text_sent = False
+
+        async def send_normalized_pcm(normalized: NormalizedAudio) -> None:
+            nonlocal pcm_chunks, pcm_bytes, reply_text_sent
+            data = normalized.bytes_data
+            pcm_chunks += 1
+            pcm_bytes += len(data)
+            if send_reply_text is not None and not reply_text_sent:
+                await send_reply_text(text, kind=kind, chunk_index=chunk_index)
+                reply_text_sent = True
+            await send_chunk(
+                PipelineAudioChunk(
+                    kind=kind,
+                    text=text,
+                    chunk_index=chunk_index,
+                    pcm_bytes=data,
+                    audio_format=normalized.format,
+                    sample_rate=normalized.sample_rate,
+                    channels=normalized.channels,
+                    bits_per_sample=normalized.bit_depth,
+                    duration_ms=_pcm_duration_ms(
+                        bytes_len=len(data),
                         sample_rate=normalized.sample_rate,
                         channels=normalized.channels,
                         bits_per_sample=normalized.bit_depth,
-                        duration_ms=normalized.duration_ms,
-                    )
+                    ),
                 )
+            )
+
+        tts_request = self._build_tts_request(
+            text=text,
+            device_id=device_id,
+            session_id=session_id,
+            turn_id=turn_id,
+            trace_id=trace_id,
+        )
+        try:
+            result = await self._tts_client.synthesize(tts_request)
         except TtsError as exc:
             code = TTS_PROVIDER_BUSY if exc.code == TTS_PROVIDER_BUSY else "tts_failed"
             raise PipelineError(code, exc.message) from exc
-        except PipelineError:
-            raise
+
+        try:
+            normalized = normalize_tts_audio(
+                result.audio,
+                target_format=self._config.target_audio_format,
+                target_sample_rate=self._config.target_sample_rate,
+                target_channels=self._config.target_channels,
+                gain_db=self._config.target_gain_db,
+            )
+        except TtsError as exc:
+            raise PipelineError("audio_normalize_failed", exc.message) from exc
         except Exception as exc:
             raise PipelineError("audio_normalize_failed", str(exc)) from exc
 
+        self._raise_if_cancelled()
+        if normalized.bytes_data:
+            await send_normalized_pcm(normalized)
+
         if pcm_chunks == 0:
-            raise PipelineError("audio_normalize_failed", "TTS stream produced empty PCM audio")
+            raise PipelineError("audio_normalize_failed", "TTS synthesize produced empty PCM audio")
         _LOG.info(
-            "voice pipeline tts stream done session=%s turn=%s chunk_index=%s elapsed_ms=%s pcm_chunks=%s pcm_len=%s",
+            "voice pipeline tts synthesize done session=%s turn=%s chunk_index=%s elapsed_ms=%s pcm_chunks=%s pcm_len=%s",
             session_id,
             turn_id,
             chunk_index,
@@ -497,84 +540,3 @@ class VoicePipeline:
                 text_len=len(text),
             ),
         )
-
-    async def _normalize_tts_stream(self, audio_refs: AsyncIterator[TtsAudioRef]) -> AsyncIterator[NormalizedAudio]:
-        try:
-            first = await anext(audio_refs, None)
-        except TtsError as exc:
-            code = TTS_PROVIDER_BUSY if exc.code == TTS_PROVIDER_BUSY else "tts_failed"
-            raise PipelineError(code, exc.message) from exc
-        if first is None:
-            return
-
-        source_format = (first.format or "").strip().lower()
-        if source_format in {"pcm", "pcm_s16le", "s16le", "raw"}:
-            source_sample_rate = first.sample_rate or 32000
-            source_channels = first.channels or 1
-
-            async def pcm_chunks() -> AsyncIterator[bytes]:
-                yield first.bytes_data or b""
-                try:
-                    async for audio_ref in audio_refs:
-                        yield audio_ref.bytes_data or b""
-                except TtsError as exc:
-                    code = TTS_PROVIDER_BUSY if exc.code == TTS_PROVIDER_BUSY else "tts_failed"
-                    raise PipelineError(code, exc.message) from exc
-
-            if (
-                self._config.target_audio_format == "pcm_s16le"
-                and source_sample_rate == self._config.target_sample_rate
-                and source_channels == self._config.target_channels
-                and self._config.target_gain_db == 0
-            ):
-                async for pcm in pcm_chunks():
-                    if pcm:
-                        yield normalize_tts_audio(
-                            TtsAudioRef(
-                                bytes_data=pcm,
-                                format="pcm_s16le",
-                                sample_rate=source_sample_rate,
-                                channels=source_channels,
-                                bit_depth=16,
-                            ),
-                            target_format=self._config.target_audio_format,
-                            target_sample_rate=self._config.target_sample_rate,
-                            target_channels=self._config.target_channels,
-                        )
-                return
-
-            resampler = StreamingPcmResampler(
-                source_sample_rate=source_sample_rate,
-                target_sample_rate=self._config.target_sample_rate,
-                source_channels=source_channels,
-                target_channels=self._config.target_channels,
-                gain_db=self._config.target_gain_db,
-            )
-            try:
-                async for normalized in resampler.resample(pcm_chunks()):
-                    yield normalized
-            except PipelineError:
-                raise
-            except Exception as exc:
-                raise PipelineError("audio_normalize_failed", str(exc)) from exc
-            return
-
-        # 非 raw provider 当前只作为 one-shot fallback：每个完整 audio ref 独立归一化。
-        try:
-            yield normalize_tts_audio(
-                first,
-                target_format=self._config.target_audio_format,
-                target_sample_rate=self._config.target_sample_rate,
-                target_channels=self._config.target_channels,
-                gain_db=self._config.target_gain_db,
-            )
-            async for audio_ref in audio_refs:
-                yield normalize_tts_audio(
-                    audio_ref,
-                    target_format=self._config.target_audio_format,
-                    target_sample_rate=self._config.target_sample_rate,
-                    target_channels=self._config.target_channels,
-                    gain_db=self._config.target_gain_db,
-                )
-        except TtsError as exc:
-            raise PipelineError("audio_normalize_failed", exc.message) from exc

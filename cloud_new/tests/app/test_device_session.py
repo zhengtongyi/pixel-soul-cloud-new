@@ -5,6 +5,7 @@ from collections.abc import Callable
 
 from cloud_new.app import DeviceAudioStreamConfig
 from cloud_new.app.device_session import StreamingAsrEvent, StreamingAsrMetadata
+from cloud_new.audio.input_enhancer import InputEnhanceMetrics, InputEnhanceResult
 from cloud_new.audio.endpoint_detector import AudioEndpointDecision
 from cloud_new.pipeline import AudioTurnInput, PipelineAudioChunk, PipelineError
 
@@ -125,6 +126,23 @@ class BlockingTextPipeline(FakePipeline):
         await kwargs["send_chunk"](audio_chunk(kind="reply", text="late"))  # type: ignore[misc]
 
 
+class OutputThenBlockingTextPipeline(FakePipeline):
+    def __init__(self, *, transcript: str, output_text: str = "playing") -> None:
+        super().__init__(transcript=transcript)
+        self.output_text = output_text
+        self.output_started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def run_text_turn(self, **kwargs: object) -> None:
+        self.text_calls += 1
+        send_reply_text = kwargs.get("send_reply_text")
+        if send_reply_text is not None:
+            await send_reply_text(self.output_text, kind="reply", chunk_index=1)  # type: ignore[misc]
+        await kwargs["send_chunk"](audio_chunk(kind="reply", text=self.output_text))  # type: ignore[misc]
+        self.output_started.set()
+        await self.release.wait()
+
+
 class FakeStreamingAsrSession:
     def __init__(
         self,
@@ -203,6 +221,42 @@ class FakeEndpointDetectorFactory:
         detector = self._detectors[len(self.created)]
         self.created.append(detector)
         return detector
+
+
+class FakeInputAudioEnhancer:
+    def __init__(
+        self,
+        *,
+        processed: bytes | None = None,
+        fail: bool = False,
+        bypass_reason: str | None = None,
+    ) -> None:
+        self.processed = processed
+        self.fail = fail
+        self.bypass_reason = bypass_reason
+        self.audio: list[bytes] = []
+        self.closed = False
+
+    async def accept_audio(self, pcm: bytes) -> InputEnhanceResult:
+        self.audio.append(pcm)
+        if self.fail:
+            raise RuntimeError("input enhancer failed")
+        processed = pcm if self.processed is None else self.processed
+        return InputEnhanceResult(
+            pcm=processed,
+            metrics=InputEnhanceMetrics(
+                raw_rms_dbfs=-30.0,
+                processed_rms_dbfs=-24.0,
+                raw_peak_dbfs=-20.0,
+                processed_peak_dbfs=-12.0,
+                gain_db=6.0,
+                clip_count=0,
+                bypass_reason=self.bypass_reason,
+            ),
+        )
+
+    async def close(self) -> None:
+        self.closed = True
 
 
 def audio_chunk(

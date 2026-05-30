@@ -258,7 +258,7 @@ class AgentClient(Protocol):
 - `api_key_env`
   - API key 环境变量名。
   - 当前默认是 `API_SERVER_KEY`。
-  - `_resolve_api_key()` 会先读环境变量，再读 `cloud_new/configs/agent.env`。
+  - `_resolve_api_key()` 会先读环境变量，再读 `cloud_new/clients/agent_client/.env`，最后读 `cloud_new/configs/agent.env`。
   - 不在配置 JSON 中保存 key 明文。
 
 - `session_header`
@@ -367,7 +367,8 @@ X-Hermes-Session-Id: <agent_session_key>     # 默认 header 名称
 API key 解析顺序：
 
 1. 环境变量，例如 `API_SERVER_KEY`。
-2. `cloud_new/configs/agent.env`。
+2. `cloud_new/clients/agent_client/.env`。
+3. `cloud_new/configs/agent.env`。
 
 `X-Hermes-Session-Id` 取值规则：
 
@@ -665,6 +666,7 @@ Hermes / OpenAI-compatible backend
 - HTTP/SSE 调用。
 - 响应映射。
 - timing 和 diagnostics。
+- 后台保温：`openai_chat` 每 10 秒 tick 检查一次状态，空闲时用固定 `agent_session_key=pixel_soul_agent_warmup` 发起非流式请求，要求只回复 `1`，并限制 `max_tokens=1`。
 
 `agent_client` 不负责：
 
@@ -678,6 +680,8 @@ Hermes / OpenAI-compatible backend
 - Hermes profile 管理。
 - 长期记忆管理。
 - project-side Agent Resource Server。
+
+保温请求不属于设备协议，不会下发 `turn_new/output_text/binary/turn_done`，失败只记录日志，不影响真实对话请求。
 
 ## 19. 测试场景描述
 
@@ -758,10 +762,10 @@ Hermes / OpenAI-compatible backend
 
 应验证：
 
-- 环境变量为空时，可以从 `cloud_new/configs/agent.env` 读取 API key。
-- fallback 路径由 `AGENT_ENV_PATH` 指向 `cloud_new` 侧。
+- 环境变量为空时，可以从 `cloud_new/clients/agent_client/.env` 读取 API key。
+- 如果 Agent 专属 `.env` 不存在，再 fallback 到 `cloud_new/configs/agent.env`。
 
-对应测试场景是 `test_openai_chat_reads_api_key_from_cloud_new_agent_env_only`。
+对应测试场景是 `test_openai_chat_reads_api_key_from_agent_client_env` 和 `test_openai_chat_reads_api_key_from_cloud_new_agent_env_only`。
 
 ### 场景七：agent_session_key fallback
 
@@ -806,7 +810,7 @@ Hermes / OpenAI-compatible backend
 
 - Hermes gateway 已外部启动。
 - `127.0.0.1:8645/v1/chat/completions` 可访问。
-- `API_SERVER_KEY` 可从环境变量或 `cloud_new/configs/agent.env` 读取。
+- `API_SERVER_KEY` 可从环境变量、`cloud_new/clients/agent_client/.env` 或 `cloud_new/configs/agent.env` 读取。
 - real smoke 使用环境变量 gated，避免普通单测依赖真实服务。
 
 应验证：

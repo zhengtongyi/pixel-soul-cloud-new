@@ -13,6 +13,7 @@ from cloud_new.app.device_session import (
     StreamingAsrSessionFactory,
 )
 from cloud_new.app.gateway import DeviceSessionFactory, Gateway, StartupHook
+from cloud_new.audio import create_input_audio_enhancer
 from cloud_new.clients.agent_client import AgentClient, create_agent_client_from_config_file
 from cloud_new.clients.asr_client import (
     ASR_PROVIDER_BUSY,
@@ -25,7 +26,10 @@ from cloud_new.clients.asr_client import (
     create_asr_client_from_config_file,
     load_asr_client_config,
 )
+from cloud_new.clients.llm_client import LlmClient, create_llm_client, create_llm_client_from_config_file
+from cloud_new.clients.llm_client.config import CONFIG_ENV as LLM_CONFIG_ENV
 from cloud_new.clients.tts_client import TtsClient, create_tts_client_from_config_file
+from cloud_new.pipeline.control_intent_classifier import ControlIntentClassifier
 from cloud_new.pipeline import PipelineError, VoicePipeline, VoicePipelineConfig
 
 
@@ -44,10 +48,12 @@ def create_device_session_factory(
     asr_client: AsrClient,
     agent_client: AgentClient,
     tts_client: TtsClient,
+    llm_client: LlmClient | None = None,
     pipeline_config: VoicePipelineConfig | None = None,
     streaming_asr_factory: StreamingAsrSessionFactory | None = None,
 ) -> DeviceSessionFactory:
     """创建 Gateway 需要的 session factory；每个设备连接独立 VoicePipeline。"""
+    control_intent_classifier = ControlIntentClassifier(llm_client=llm_client) if llm_client is not None else None
 
     def factory(
         *,
@@ -70,6 +76,8 @@ def create_device_session_factory(
             audio_config=audio_config,
             idle_timeout_s=idle_timeout_s,
             streaming_asr_factory=streaming_asr_factory,
+            input_audio_enhancer_factory=create_input_audio_enhancer,
+            control_intent_classifier=control_intent_classifier,
         )
 
     return factory
@@ -94,6 +102,7 @@ def create_gateway(
     asr_client: AsrClient,
     agent_client: AgentClient,
     tts_client: TtsClient,
+    llm_client: LlmClient | None = None,
     pipeline_config: VoicePipelineConfig | None = None,
     streaming_asr_factory: StreamingAsrSessionFactory | None = None,
     idle_timeout_s: float | None | _UnsetIdleTimeout = _UNSET_IDLE_TIMEOUT,
@@ -104,11 +113,12 @@ def create_gateway(
             asr_client=asr_client,
             agent_client=agent_client,
             tts_client=tts_client,
+            llm_client=llm_client or create_llm_client(),
             pipeline_config=pipeline_config,
             streaming_asr_factory=streaming_asr_factory,
         ),
         idle_timeout_s=_resolve_idle_timeout(idle_timeout_s),
-        startup_hooks=startup_hooks,
+        startup_hooks=[*_client_startup_hooks(agent_client, tts_client), *(startup_hooks or [])],
     )
 
 
@@ -116,22 +126,24 @@ def create_gateway_from_config_files(
     *,
     asr_config_path: str | Path | None = None,
     agent_config_path: str | Path | None = None,
+    llm_config_path: str | Path | None = None,
     tts_config_path: str | Path | None = None,
     pipeline_config: VoicePipelineConfig | None = None,
     idle_timeout_s: float | None | _UnsetIdleTimeout = _UNSET_IDLE_TIMEOUT,
 ) -> Gateway:
     asr_client = create_asr_client_from_config_file(asr_config_path)
     agent_client = create_agent_client_from_config_file(agent_config_path)
+    llm_client = create_llm_client_from_config_file(_resolve_llm_config_path(llm_config_path, agent_config_path))
     tts_client = create_tts_client_from_config_file(tts_config_path)
     streaming_asr_factory = _create_streaming_asr_factory_from_config_file(asr_config_path)
     return create_gateway(
         asr_client=asr_client,
         agent_client=agent_client,
         tts_client=tts_client,
+        llm_client=llm_client,
         pipeline_config=pipeline_config,
         streaming_asr_factory=streaming_asr_factory,
         idle_timeout_s=idle_timeout_s,
-        startup_hooks=_client_startup_hooks(tts_client),
     )
 
 
@@ -141,11 +153,24 @@ def _resolve_idle_timeout(value: float | None | _UnsetIdleTimeout) -> float | No
     return value
 
 
-def _client_startup_hooks(tts_client: TtsClient) -> list[StartupHook]:
-    starter = getattr(tts_client, "start_background_tasks", None)
-    if not callable(starter):
-        return []
-    return [starter]
+def _resolve_llm_config_path(
+    llm_config_path: str | Path | None,
+    agent_config_path: str | Path | None,
+) -> str | Path | None:
+    if llm_config_path is not None:
+        return llm_config_path
+    if os.environ.get(LLM_CONFIG_ENV):
+        return None
+    return agent_config_path
+
+
+def _client_startup_hooks(*clients: object) -> list[StartupHook]:
+    hooks: list[StartupHook] = []
+    for client in clients:
+        starter = getattr(client, "start_background_tasks", None)
+        if callable(starter):
+            hooks.append(starter)
+    return hooks
 
 
 def _create_streaming_asr_factory_from_config_file(path: str | Path | None) -> StreamingAsrSessionFactory | None:

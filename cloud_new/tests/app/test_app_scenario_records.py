@@ -39,8 +39,8 @@ class AppScenarioRecordTests(unittest.IsolatedAsyncioTestCase):
     async def test_connect_only_record(self) -> None:
         await _record_scenario("app_connect", self._connect_only)
 
-    async def test_control_only_record(self) -> None:
-        await _record_scenario("app_control_only", self._control_only)
+    async def test_stop_output_record(self) -> None:
+        await _record_scenario("app_stop_output", self._stop_output)
 
     async def test_voice_busy_record(self) -> None:
         await _record_scenario("app_voice_busy", self._voice_busy)
@@ -68,7 +68,7 @@ class AppScenarioRecordTests(unittest.IsolatedAsyncioTestCase):
 
         return _result(ws, gateway_sessions=len(gateway.sessions), assertions=["session_start_ack", "session_cleaned"])
 
-    async def _control_only(self) -> dict[str, object]:
+    async def _stop_output(self) -> dict[str, object]:
         asr = FakeAsrClient(transcript="停下")
         agent = FakeAgentClient(deltas=["should not run"])
         tts = FakeTtsClient()

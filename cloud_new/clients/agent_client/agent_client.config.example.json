@@ -9,6 +9,10 @@
       "max_text_chars": 4000,
       "timeout_s": 120,
       "streaming": true,
+      "warmup_interval_s": 10,
+      "warmup_timeout_s": 15,
+      "warmup_text": "只回复数字 1，不要解释，不要添加标点。",
+      "warmup_agent_session_key": "pixel_soul_agent_warmup",
       "hermes": {
         "profile": "deepseek-v4-flash",
         "port": 8645

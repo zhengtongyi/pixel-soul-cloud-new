@@ -132,7 +132,7 @@ Docker Compose 只启动 gateway。默认 Docker 配置通过 `host.docker.inter
 
 - `client_id` 是设备或客户端身份，建议保持稳定。
 - `session_start_ack.accepted=true` 表示 AI session active。
-- `wake_start` 没有 ACK，不创建 turn，也不是 binary PCM 的前置条件。
+- `wake_start` 没有 ACK，也不是 binary PCM 的前置条件；`cold_start_warmup=true` 时 Server 会尝试下发一次 `wake_greeting` turn，缺省或 `false` 时只记录唤醒通知。
 - `wake_start` 发送失败后设备不要继续盲目上传本次 PCM，应按 session 错误策略处理。
 - session active 后的 binary 音频按 `session_start_ack.input_media_config` 解释。
 - 下行 `output_text` 只更新文本展示；下行音频是独立连续 binary PCM。

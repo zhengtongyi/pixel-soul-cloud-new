@@ -43,17 +43,22 @@ class GatewayAppTests(unittest.IsolatedAsyncioTestCase):
             ({"type": "connect", "device_id": "device_aabbccddeeff", **legacy_split_audio_config()}, "expected_session_start"),
             ({"type": "session_start", "client_id": "device_aabbccddeeff", **split_media_config()}, "unsupported_protocol_version"),
             ({**session_start_payload(), "protocol_version": "old"}, "unsupported_protocol_version"),
+            ({key: value for key, value in session_start_payload().items() if key != "client_id"}, "invalid_session_start"),
             ({**session_start_payload(), "client_id": ""}, "invalid_session_start"),
-            ({"type": "session_start", "protocol_version": "ai-session-ws/1", "client_id": "device_aabbccddeeff"}, "invalid_session_start"),
-            ({**session_start_payload(), "input_media_config": {"media_type": "audio", "format": "mp3"}, "output_media_config": output_media_config()}, "invalid_session_start"),
-            ({**session_start_payload(), "input_media_config": input_media_config(), "output_media_config": {**output_media_config(), "format": "wav"}}, "invalid_session_start"),
-            ({**session_start_payload(), "input_media_config": {**input_media_config(), "sample_rate": True}}, "invalid_session_start"),
-            ({**session_start_payload(), "input_media_config": {**input_media_config(), "sample_rate": 44100}}, "invalid_session_start"),
-            ({**session_start_payload(), "input_media_config": {**input_media_config(), "channels": 0}}, "invalid_session_start"),
-            ({**session_start_payload(), "input_media_config": {**input_media_config(), "channels": 2}}, "invalid_session_start"),
-            ({**session_start_payload(), "input_media_config": {**input_media_config(), "bits_per_sample": 24}}, "invalid_session_start"),
-            ({**session_start_payload(), "output_media_config": {**output_media_config(), "gain_db": 25}}, "invalid_session_start"),
-            ({**session_start_payload(), "output_media_config": {**output_media_config(), "gain_db": True}}, "invalid_session_start"),
+            ({**session_start_payload(), "client_id": 123}, "invalid_session_start"),
+            ({"type": "session_start", "protocol_version": "ai-session-ws/1", "client_id": "device_aabbccddeeff"}, "invalid_media_config"),
+            ({**session_start_payload(), "input_media_config": None}, "invalid_media_config"),
+            ({**session_start_payload(), "output_media_config": []}, "invalid_media_config"),
+            ({**session_start_payload(), "input_media_config": {"media_type": "audio", "format": "mp3"}, "output_media_config": output_media_config()}, "invalid_media_config"),
+            ({**session_start_payload(), "input_media_config": input_media_config(), "output_media_config": {**output_media_config(), "format": "wav"}}, "invalid_media_config"),
+            ({**session_start_payload(), "input_media_config": {**input_media_config(), "media_type": "video"}}, "invalid_media_config"),
+            ({**session_start_payload(), "input_media_config": {**input_media_config(), "sample_rate": True}}, "invalid_media_config"),
+            ({**session_start_payload(), "input_media_config": {**input_media_config(), "sample_rate": 44100}}, "invalid_media_config"),
+            ({**session_start_payload(), "input_media_config": {**input_media_config(), "channels": 0}}, "invalid_media_config"),
+            ({**session_start_payload(), "input_media_config": {**input_media_config(), "channels": 2}}, "invalid_media_config"),
+            ({**session_start_payload(), "input_media_config": {**input_media_config(), "bits_per_sample": 24}}, "invalid_media_config"),
+            ({**session_start_payload(), "output_media_config": {**output_media_config(), "gain_db": 25}}, "invalid_media_config"),
+            ({**session_start_payload(), "output_media_config": {**output_media_config(), "gain_db": True}}, "invalid_media_config"),
         ]
 
         for first_message, expected_code in cases:
@@ -71,6 +76,7 @@ class GatewayAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ws.sent_json[0]["scope"], "connection")
                 self.assertEqual(ws.sent_json[1]["type"], "session_close")
                 self.assertEqual(ws.sent_json[1]["reason"], "protocol_error")
+                self.assertNotIn("session_id", ws.sent_json[1])
                 self.assertTrue(ws.closed)
 
     async def test_replaces_existing_session_for_same_device(self) -> None:

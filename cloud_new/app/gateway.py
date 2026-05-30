@@ -177,7 +177,7 @@ def _parse_session_start_payload(payload: dict[object, object]) -> _SessionStart
             payload_name="output_media_config",
         )
     except ValueError as exc:
-        raise _GatewayProtocolError("invalid_session_start", str(exc)) from exc
+        raise _GatewayProtocolError("invalid_media_config", str(exc)) from exc
     audio_config = DeviceAudioConfig(input=input_audio_config, output=output_audio_config)
     # ai-session-ws/1 exposes client_id; DeviceSession keeps the historical internal name device_id.
     return _SessionStartInfo(payload=dict(payload), device_id=client_id, audio_config=audio_config)

@@ -26,6 +26,19 @@ class AudioEndpointDetector(Protocol):
     def close(self) -> None: ...
 
 
+class NoopAudioEndpointDetector:
+    """Device-side VAD mode: cloud waits for upstream audio gap to finish ASR."""
+
+    def accept_audio(self, pcm: bytes) -> AudioEndpointDecision:
+        return AudioEndpointDecision()
+
+    def reset_for_next_utterance(self) -> None:
+        return
+
+    def close(self) -> None:
+        return
+
+
 class RmsAudioEndpointDetector:
     """轻量 RMS 兜底 detector；真实部署优先用 Silero ONNX。"""
 
@@ -105,7 +118,9 @@ def create_endpoint_detector(config: object) -> AudioEndpointDetector:
     audio_format = getattr(config, "format")
     if audio_format != "pcm_s16le":
         raise ValueError("endpoint detector requires pcm_s16le input")
-    provider = os.environ.get("PIXEL_SOUL_VAD_PROVIDER", "rms").strip().lower()
+    provider = os.environ.get("PIXEL_SOUL_VAD_PROVIDER", "off").strip().lower()
+    if provider in {"off", "none", "disabled", "false", "0", "device", "device_side", "device-side"}:
+        return NoopAudioEndpointDetector()
     if provider in {"silero", "silero_onnx", "silero-vad"}:
         return SileroAudioEndpointDetector(
             model_path=os.environ.get("PIXEL_SOUL_VAD_MODEL_PATH"),
@@ -165,16 +180,21 @@ class SileroAudioEndpointDetector:
         self._silence_ms = 0
         self._active = False
         self._frame_bytes = int(sample_rate * 2 * chunk_ms / 1000)
-        self._h = np.zeros((2, 1, 64), dtype=np.float32)
-        self._c = np.zeros((2, 1, 64), dtype=np.float32)
         self._sr = np.array(sample_rate, dtype=np.int64)
-        self._context_size = 64
-        self._context = np.zeros((1, self._context_size), dtype=np.float32)
 
         path = _resolve_silero_model_path(model_path=model_path, model_dir=model_dir)
         providers = _ort_providers(ort)
         self._session = ort.InferenceSession(str(path), providers=providers)
-        self._input_names = [item.name for item in self._session.get_inputs()]
+        self._inputs_meta = list(self._session.get_inputs())
+        self._outputs_meta = list(self._session.get_outputs())
+        self._input_names = [item.name for item in self._inputs_meta]
+        self._output_names = [item.name for item in self._outputs_meta]
+        self._uses_state = any(name.lower() == "state" for name in self._input_names)
+        self._state = self._initial_state()
+        self._h = np.zeros((2, 1, 64), dtype=np.float32)
+        self._c = np.zeros((2, 1, 64), dtype=np.float32)
+        self._context_size = 0 if self._uses_state else 64
+        self._context = np.zeros((1, self._context_size), dtype=np.float32)
 
     def accept_audio(self, pcm: bytes) -> AudioEndpointDecision:
         self._pending.extend(pcm)
@@ -222,12 +242,13 @@ class SileroAudioEndpointDetector:
     def _infer_prob(self, frame: bytes) -> float:
         np = self._np
         x = np.frombuffer(frame, dtype=np.int16).astype(np.float32).reshape(1, -1) / 32768.0
-        x = np.concatenate([self._context, x], axis=1)
+        if self._context_size > 0:
+            x = np.concatenate([self._context, x], axis=1)
         outputs = self._session.run(None, self._inputs(x))
         prob = float(np.asarray(outputs[0]).reshape(-1)[0])
-        self._h = np.asarray(outputs[1], dtype=np.float32)
-        self._c = np.asarray(outputs[2], dtype=np.float32)
-        self._context = x[:, -self._context_size :].astype(np.float32, copy=True)
+        self._update_model_state(outputs)
+        if self._context_size > 0:
+            self._context = x[:, -self._context_size :].astype(np.float32, copy=True)
         return prob
 
     def _inputs(self, x: object) -> dict[str, object]:
@@ -238,6 +259,8 @@ class SileroAudioEndpointDetector:
                 inputs[name] = x
             elif lname in {"sr", "sample_rate"}:
                 inputs[name] = self._sr
+            elif lname == "state":
+                inputs[name] = self._state
             elif lname == "h":
                 inputs[name] = self._h
             elif lname == "c":
@@ -245,9 +268,41 @@ class SileroAudioEndpointDetector:
         return inputs or {"input": x, "sr": self._sr, "h": self._h, "c": self._c}
 
     def _reset_model_state(self) -> None:
+        if self._state is not None:
+            self._state.fill(0.0)
         self._h.fill(0.0)
         self._c.fill(0.0)
         self._context.fill(0.0)
+
+    def _initial_state(self) -> object | None:
+        if not self._uses_state:
+            return None
+        np = self._np
+        state_meta = next(item for item in self._inputs_meta if item.name.lower() == "state")
+        shape = getattr(state_meta, "shape", None) or [2, 1, 128]
+        dims = [int(dim) if isinstance(dim, int) and dim > 0 else 1 for dim in shape]
+        if len(dims) != 3:
+            dims = [2, 1, 128]
+        if dims[0] == 1:
+            dims[0] = 2
+        if dims[2] == 1:
+            dims[2] = 128
+        return np.zeros(tuple(dims), dtype=np.float32)
+
+    def _update_model_state(self, outputs: list[object]) -> None:
+        np = self._np
+        if self._uses_state:
+            for name, value in zip(self._output_names, outputs):
+                if name.lower() in {"staten", "state", "state_out", "state_output"}:
+                    self._state = np.asarray(value, dtype=np.float32)
+                    return
+            if len(outputs) > 1:
+                self._state = np.asarray(outputs[1], dtype=np.float32)
+            return
+        if len(outputs) > 1:
+            self._h = np.asarray(outputs[1], dtype=np.float32)
+        if len(outputs) > 2:
+            self._c = np.asarray(outputs[2], dtype=np.float32)
 
 
 def _resolve_silero_model_path(*, model_path: str | None, model_dir: str | None) -> Path:

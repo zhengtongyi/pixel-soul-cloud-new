@@ -19,4 +19,4 @@ ADR 0001 确立了双向连续 binary PCM 的方向，但仍保留 `connect`、`
 - `turn_id` 由 Server 在有效人声 final 后分配，每个 `turn_new` 建立新的 output context。
 - no-final、empty transcript、noise transcript 不产生 turn，也不发送 `turn_done`。
 - pre-session protocol error 可发送不带 `session_id` 的 `session_close`；post-session 的 `session_close` 必须携带当前 `session_id`。
-- `input_audio_idle_timeout` 和 `no_voice_timeout` 默认 45 秒。
+- 45 秒 session idle timeout 对外统一为 `input_audio_idle_timeout`；上行 PCM 断流 500ms 只触发 ASR final，不作为 session close reason。

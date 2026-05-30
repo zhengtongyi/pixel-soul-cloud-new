@@ -71,6 +71,7 @@ class TtsClientSmokeTests(unittest.TestCase):
                       "max_queue_size": 1,
                       "timeout_s": 12.5,
                       "warmup_interval_s": 10,
+                      "warmup_text": "1",
                       "voices": {
                         "voice0": {
                           "refer_wav_path": "prompt.wav",
@@ -101,6 +102,7 @@ class TtsClientSmokeTests(unittest.TestCase):
         self.assertEqual(config.sample_steps, 32)
         self.assertIs(config.if_sr, False)
         self.assertEqual(config.warmup_interval_s, 10)
+        self.assertEqual(config.warmup_text, "1")
         self.assertEqual(config.voices["voice0"].refer_wav_path, str(prompt_wav))
         self.assertEqual(config.voices["voice0"].prompt_text, "你好，小智")
         self.assertEqual(config.voices["voice0"].prompt_language, "zh")
@@ -251,11 +253,13 @@ class TtsClientSmokeTests(unittest.TestCase):
         self.assertEqual(result.audio.mime_type, "audio/wav")
         self.assertEqual(result.provider_info.voice_id, "voice1")
         payload = server.payloads[0]
-        self.assertEqual(payload["refer_wav_path"], "/mnt/d/voice1.wav")
+        self.assertEqual(payload["ref_audio_path"], "/mnt/d/voice1.wav")
         self.assertEqual(payload["prompt_text"], "第二个音色")
         self.assertEqual(payload["text"], "你好，小智")
-        self.assertEqual(payload["text_language"], "zh")
-        self.assertEqual(payload["speed"], 0.9)
+        self.assertEqual(payload["text_lang"], "zh")
+        self.assertEqual(payload["speed_factor"], 0.9)
+        self.assertEqual(payload["media_type"], "wav")
+        self.assertFalse(payload["streaming_mode"])
 
     def test_gpt_sovits_api_runs_idle_warmup_outside_request_queue(self) -> None:
         async def run_case() -> list[dict[str, Any]]:
@@ -266,7 +270,8 @@ class TtsClientSmokeTests(unittest.TestCase):
                         provider="gpt_sovits_api",
                         url=server.base_url,
                         default_voice_id="voice0",
-                        warmup_interval_s=0.05,
+                        warmup_interval_s=0.03,
+                        warmup_text="1",
                         voices={
                             "voice0": GptSovitsVoicePreset(
                                 voice_id="voice0",
@@ -277,16 +282,53 @@ class TtsClientSmokeTests(unittest.TestCase):
                     )
                 )
                 try:
-                    await client.synthesize(TtsRequest(text="正式请求"))
-                    await _wait_for_payload_count(server, 2)
+                    client.start_background_tasks()
+                    await _wait_for_payload_count(server, 1)
                     return list(server.payloads)
                 finally:
                     await client.close()
 
         payloads = asyncio.run(run_case())
 
-        self.assertEqual(payloads[0]["text"], "正式请求")
-        self.assertIn("你好", [payload["text"] for payload in payloads[1:]])
+        self.assertEqual(payloads[0]["text"], "1")
+        self.assertEqual(payloads[0]["media_type"], "raw")
+        self.assertFalse(payloads[0]["streaming_mode"])
+
+    def test_gpt_sovits_api_real_request_suppresses_first_warmup_tick(self) -> None:
+        async def run_case() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+            audio_bytes = _make_wav_bytes(sample_rate=24000, channels=1, frames=24)
+            with _GptSovitsMockServer(audio_bytes) as server:
+                client = create_tts_client(
+                    TtsClientConfig(
+                        provider="gpt_sovits_api",
+                        url=server.base_url,
+                        default_voice_id="voice0",
+                        warmup_interval_s=0.04,
+                        warmup_text="1",
+                        voices={
+                            "voice0": GptSovitsVoicePreset(
+                                voice_id="voice0",
+                                refer_wav_path="/mnt/d/voice0.wav",
+                                prompt_text="默认音色",
+                            )
+                        },
+                    )
+                )
+                try:
+                    client.start_background_tasks()
+                    await client.synthesize(TtsRequest(text="正式请求"))
+                    await asyncio.sleep(0.05)
+                    payloads_after_first_tick = list(server.payloads)
+                    await _wait_for_payload_count(server, 2)
+                    return payloads_after_first_tick, list(server.payloads)
+                finally:
+                    await client.close()
+
+        payloads_after_first_tick, all_payloads = asyncio.run(run_case())
+
+        self.assertEqual(len(payloads_after_first_tick), 1)
+        self.assertEqual(all_payloads[0]["text"], "正式请求")
+        self.assertEqual(all_payloads[1]["text"], "1")
 
     def test_gpt_sovits_api_warmup_does_not_queue_while_request_is_running(self) -> None:
         async def run_case() -> int:
@@ -542,21 +584,52 @@ class TtsClientSmokeTests(unittest.TestCase):
         self.assertEqual(result.provider_info.voice_id, "voice0")
         self.assertEqual(result.provider_info.raw["gpt_path"], "GPT_SoVITS/pretrained_models/s1v3.ckpt")
         self.assertEqual(result.provider_info.raw["sovits_path"], "GPT_SoVITS/pretrained_models/v2Pro/s2Gv2ProPlus.pth")
-        self.assertEqual(server.paths, ["/"])
+        self.assertEqual(server.paths, ["/tts"])
         payload = server.payloads[0]
-        self.assertEqual(payload["refer_wav_path"], "/mnt/d/voice0_template.wav")
+        self.assertEqual(payload["ref_audio_path"], "/mnt/d/voice0_template.wav")
         self.assertEqual(payload["prompt_text"], "你好，小智，咋们明天去哪里玩啊。")
-        self.assertEqual(payload["prompt_language"], "zh")
+        self.assertEqual(payload["prompt_lang"], "zh")
         self.assertEqual(payload["text"], "后天也一起去动物园玩吧。")
-        self.assertEqual(payload["text_language"], "zh")
+        self.assertEqual(payload["text_lang"], "zh")
         self.assertEqual(payload["top_k"], 15)
         self.assertEqual(payload["top_p"], 0.6)
         self.assertEqual(payload["temperature"], 0.7)
-        self.assertEqual(payload["speed"], 1.2)
-        self.assertEqual(payload["cut_punc"], "")
+        self.assertEqual(payload["speed_factor"], 1.2)
         self.assertEqual(payload["sample_steps"], 32)
-        self.assertEqual(payload["if_sr"], False)
-        self.assertEqual(payload["inp_refs"], [])
+        self.assertEqual(payload["super_sampling"], False)
+        self.assertEqual(payload["media_type"], "wav")
+        self.assertFalse(payload["streaming_mode"])
+
+    def test_gpt_sovits_api_synthesizes_raw_bytes_via_tts_endpoint(self) -> None:
+        audio_bytes = b"\x01\x00\x02\x00"
+        with _GptSovitsMockServer(audio_bytes) as server:
+            client = create_tts_client(
+                TtsClientConfig(
+                    provider="gpt_sovits_api",
+                    url=server.base_url,
+                    default_voice_id="voice0",
+                    voices={
+                        "voice0": GptSovitsVoicePreset(
+                            voice_id="voice0",
+                            refer_wav_path="/mnt/d/voice0.wav",
+                            prompt_text="hello",
+                        )
+                    },
+                )
+            )
+
+            result = asyncio.run(client.synthesize(TtsRequest(text="hello", output=TtsOutputConfig(preferred_format="raw"))))
+            asyncio.run(client.close())
+
+        self.assertEqual(server.paths, ["/tts"])
+        self.assertEqual(result.audio.bytes_data, audio_bytes)
+        self.assertEqual(result.audio.format, "raw")
+        self.assertEqual(result.audio.mime_type, "audio/raw")
+        self.assertEqual(result.audio.sample_rate, 32000)
+        self.assertEqual(result.audio.channels, 1)
+        self.assertEqual(result.audio.bit_depth, 16)
+        self.assertEqual(server.payloads[0]["media_type"], "raw")
+        self.assertFalse(server.payloads[0]["streaming_mode"])
 
     def test_gpt_sovits_api_rejects_json_error_response(self) -> None:
         with _GptSovitsMockServer(b"", status=400, json_payload={"code": 400, "message": "未指定参考音频且接口无预设"}) as server:

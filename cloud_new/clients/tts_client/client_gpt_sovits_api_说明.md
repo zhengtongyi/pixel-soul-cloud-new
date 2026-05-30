@@ -208,7 +208,9 @@ TtsResult
 - `warmup_interval_s`
   - GPT-SoVITS 空闲保温间隔，单位秒。
   - 默认 10 秒；设置为 0 时关闭保温。
-  - 保温文本固定为 `你好`，不走配置，避免中文 TTS provider 被英文短词带偏。
+- `warmup_text`
+  - GPT-SoVITS 保温文本。
+  - 默认 `1`，可通过配置覆盖。
 
 - `voices`
   - voice preset 字典。
@@ -249,7 +251,7 @@ TtsResult
 5. 初始化 `_warmup_task = None`。
 6. 初始化 `_closing = False`。
 7. 初始化 `_request_lock = asyncio.Lock()`。
-8. 记录 `_last_provider_job_at_ms`，用于判断 provider 空闲时长。
+8. 初始化 `_request_in_progress = False` 和 `_activity_seen_since_last_tick = False`，用于每 10 秒 tick 的保温状态判断。
 
 关键点：GPT-SoVITS client 初始化时不会加载本地模型，也不会立即访问 HTTP 服务；它只校验本地配置结构。
 
@@ -329,12 +331,13 @@ GPT-SoVITS 的冷启动首包延迟较大，保温放在 client 层处理，因�
 执行规则：
 
 1. `start_background_tasks()` 或第一次 `synthesize()` 时随 worker 一起启动 `_warmup_loop()`。
-2. `_last_provider_job_at_ms` 记录最近一次真实请求或保温请求完成时间。
-3. 空闲超过 `warmup_interval_s` 后，后台请求固定文本 `你好`。
-4. 保温不进入公开 TTS 队列，不占用 `max_queue_size`。
-5. 如果真实队列非空或 provider 请求锁正在使用，保温直接跳过。
-6. 保温生成的音频只用于保持 provider 热度，会被丢弃，不发送给设备。
-7. 保温失败只写 warning 日志，不影响真实对话。
+2. 真实 `synthesize()` / `stream_synthesize()` 开始时标记 `request_in_progress=true` 和 `activity_seen_since_last_tick=true`，结束后清理 `request_in_progress=false`。
+3. 后台任务每 `warmup_interval_s` 秒 tick 一次；如果当前有真实请求，直接跳过。
+4. 如果上个 tick 周期发生过真实请求，只清掉活动标记，不发送保温。
+5. 如果当前空闲且上个周期无真实请求，后台请求 `warmup_text`，默认 `1`。
+6. 保温不进入公开 TTS 队列，不占用 `max_queue_size`。
+7. 保温生成的音频只用于保持 provider 热度，会被丢弃，不发送给设备。
+8. 保温失败只写 warning 日志，不影响真实对话。
 
 ## 11. GPT-SoVITS payload 如何构造
 
@@ -674,7 +677,7 @@ base_url.rstrip("/") + "/"
 
 应验证：
 
-- 空闲超过 `warmup_interval_s` 后，后台请求固定文本 `你好`。
+- 空闲 tick 后，后台请求 `warmup_text`，默认 `1`。
 - 真实请求正在执行时，保温不会额外插入 provider 请求。
 
 对应测试场景是 `test_gpt_sovits_api_runs_idle_warmup_outside_request_queue` 和 `test_gpt_sovits_api_warmup_does_not_queue_while_request_is_running`。
@@ -705,7 +708,7 @@ base_url.rstrip("/") + "/"
 9. 当前不支持直接在请求里传 `prompt_audio_bytes`。
 10. 返回 JSON 会被视为 provider error，即使 HTTP 状态码是 200。
 11. `provider_info.raw` 是调试和观测信息，不建议作为稳定业务接口依赖。
-12. 保温文本固定为 `你好`，不是设备问候语，也不会发送给设备。
+12. 保温文本默认 `1`，不是设备问候语，也不会发送给设备。
 
 ## 18. 建议维护关注点
 

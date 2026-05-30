@@ -21,6 +21,7 @@ class AgentRequest:
     mode: str = "session"
     model: str | None = None
     timeout_s: float | None = None
+    max_tokens: int | None = None
 
 
 @dataclass(frozen=True)

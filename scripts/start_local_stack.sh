@@ -119,11 +119,7 @@ if [[ ! -x "$(venv_python "$GATEWAY_VENV")" || ! -x "$(venv_python "$ASR_VENV")"
   exit 1
 fi
 
-start_service asr "$ASR_PORT" "$LOG_DIR/asr.log" \
-  env PYTHONPATH="$QWEN3_REPO:$ROOT_DIR/deploy/local" \
-      QWEN3_ASR_MODEL_DIR="$QWEN3_MODEL_DIR" \
-      "$(venv_python "$ASR_VENV")" -m uvicorn "$ASR_WRAPPER_MODULE" --host 0.0.0.0 --port "$ASR_PORT"
-wait_http_health asr "http://127.0.0.1:${ASR_PORT}/health"
+PIXEL_SOUL_ASR_PORT="$ASR_PORT" bash "$ROOT_DIR/cloud_new/scripts/start_qwen3_asr_api.sh"
 
 start_tts_if_needed
 wait_tcp_ready tts "127.0.0.1" "$TTS_PORT"

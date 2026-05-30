@@ -20,4 +20,8 @@
 | Agent | `PIXEL_SOUL_AGENT_CONFIG` | `agent_client/agent_client.config.example.json` |
 | TTS | `PIXEL_SOUL_TTS_CONFIG` | `tts_client/tts_client.config.example.json` |
 
+## Provider 保温
+
+Gateway startup 会启动 Agent/TTS client 自身的后台保温任务。`openai_chat` Agent 默认每 10 秒用固定 `agent_session_key=pixel_soul_agent_warmup` 发起一次只回复 `1` 的非流式保温请求；`gpt_sovits_api` TTS 默认每 10 秒用文本 `1` 保温并丢弃音频。保温请求不属于设备协议，不会产生 `turn_new/output_text/binary/turn_done`。
+
 详细 provider 支持矩阵、配置加载顺序和部署边界见 [../../docs/providers.md](../../docs/providers.md)。

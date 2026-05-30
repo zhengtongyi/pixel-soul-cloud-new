@@ -22,6 +22,8 @@ def validate_agent_request(request: AgentRequest, *, provider: str, max_text_cha
         )
     if request.timeout_s is not None and request.timeout_s <= 0:
         raise AgentInputError(AGENT_INVALID_CONFIG, "Agent request timeout_s must be > 0", provider=provider)
+    if request.max_tokens is not None and request.max_tokens <= 0:
+        raise AgentInputError(AGENT_INVALID_CONFIG, "Agent request max_tokens must be > 0", provider=provider)
     validate_agent_metadata(request.metadata, provider=provider)
 
 

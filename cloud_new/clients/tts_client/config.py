@@ -60,6 +60,7 @@ def load_tts_client_config(path: str | Path | None = None) -> TtsClientConfig:
         sample_steps=_optional_int(provider_payload.get("sample_steps")),
         if_sr=_optional_bool(provider_payload.get("if_sr")),
         warmup_interval_s=_optional_float(provider_payload.get("warmup_interval_s")),
+        warmup_text=_optional_str(provider_payload.get("warmup_text")),
     )
 
 def _resolve_config_path(path: str | Path | None) -> Path:
@@ -142,7 +143,7 @@ def _load_gpt_sovits_voice_presets(value: dict[str, Any], *, base_dir: Path) -> 
         voice_key = str(voice_id)
         voices[voice_key] = GptSovitsVoicePreset(
             voice_id=voice_key,
-            refer_wav_path=str(_resolve_path(refer_wav_path, base_dir=base_dir)),
+            refer_wav_path=str(_resolve_path(refer_wav_path, base_dir=base_dir).resolve()),
             prompt_text=prompt_text,
             prompt_language=_optional_str(payload.get("prompt_language")) or "zh",
         )

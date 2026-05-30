@@ -11,6 +11,21 @@
 ./scripts/stop_local_stack.sh
 ```
 
+Provider 也支持独立起停，便于只重启某个模型服务而不影响其它组件：
+
+```bash
+bash cloud_new/scripts/start_qwen3_asr_api.sh
+bash cloud_new/scripts/stop_qwen3_asr_api.sh
+
+bash cloud_new/scripts/start_hermes_gateway.sh
+bash cloud_new/scripts/stop_hermes_gateway.sh
+
+bash cloud_new/scripts/start_gpt_sovits_api.sh
+bash cloud_new/scripts/stop_gpt_sovits_api.sh
+```
+
+`scripts/start_local_stack.sh` 会复用 ASR / TTS 独立脚本；Gateway 可单独使用 `cloud_new/scripts/start_cloud_new.sh` 或 Windows 下的 `cloud_new/scripts/start_cloud_new_windows.ps1`。
+
 ## 关键环境变量
 
 | 变量 | 默认值 | 说明 |
@@ -20,8 +35,8 @@
 | `PIXEL_SOUL_ASR_STREAMING` | `0` | `1` 时使用 streaming ASR wrapper；外部设备协议仍是 ai-session binary input audio |
 | `PIXEL_SOUL_TTS_PORT` | `9880` | GPT-SoVITS API 端口 |
 | `PIXEL_SOUL_LOCAL_AGENT_PROVIDER` | `mock` | 本地默认 Agent provider |
-| `PIXEL_SOUL_VAD_PROVIDER` | `rms` | Cloud server-side endpoint detector |
-| `PIXEL_SOUL_SMOKE_ENDPOINT_SILENCE_MS` | `1200` | smoke 音频后追加尾静音，用于触发 endpoint |
+| `PIXEL_SOUL_VAD_PROVIDER` | `off` | Cloud 默认不启用 server-side VAD；设备侧 VAD 断流后由 500ms gap 触发 ASR final |
+| `PIXEL_SOUL_SMOKE_ENDPOINT_SILENCE_MS` | `1200` | 历史 smoke 尾静音配置；当前主路径更依赖停止上行 PCM 触发 gap final |
 
 ## Smoke 覆盖
 
@@ -34,7 +49,8 @@
 ```text
 session_start
   -> session_start_ack
-  -> binary input audio + tail silence
+  -> binary input audio
+  -> 500ms input audio gap
   -> turn_new
   -> output_text
   -> binary output audio
@@ -54,3 +70,22 @@ export PIXEL_SOUL_TTS_SMOKE_TEXT=你好
 - BOOT 后长期无 WakeNet 收到 `session_close(reason="input_audio_idle_timeout")` 是正常收口。
 - `PIXEL_SOUL_ASR_STREAMING=1` 只改变 Cloud 内部 ASR provider，不改变设备外部 WebSocket 协议。
 - provider 真实 endpoint、API key、cookie、token 不应写入 smoke record 或文档。
+## Windows gateway + WSL providers
+
+当前真实设备联调推荐拆分运行：
+
+- Windows gateway: `cloud_new/scripts/start_gateway_windows.ps1`
+- WSL ASR: `cloud_new/scripts/start_qwen3_asr_api.sh`
+- WSL Agent Hermes: `cloud_new/scripts/start_hermes_gateway.sh`
+- WSL TTS: `cloud_new/scripts/start_gpt_sovits_api.sh`
+
+这些脚本都会读取仓库根目录 `.env`。默认 `.env` 中使用：
+
+```text
+CLOUD_NEW_PORT=8769
+PIXEL_SOUL_ASR_STREAMING=1
+PIXEL_SOUL_VAD_PROVIDER=off
+PIXEL_SOUL_VAD_MODEL_PATH=models/silero-vad-onnx/silero_vad.onnx
+```
+
+Silero ONNX 模型仍可放在 `models/silero-vad-onnx/silero_vad.onnx` 供显式实验使用，`models/` 已被 `.gitignore` 忽略；真实设备主路径默认不启用 Cloud Silero/RMS VAD。

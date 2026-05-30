@@ -9,7 +9,7 @@ from cloud_new.pipeline import ErrorEvent, SessionEvent
 class SessionEventsTests(unittest.TestCase):
     def test_session_event_uses_string_event_type_and_data(self) -> None:
         event = SessionEvent(
-            event_type="device_control",
+            event_type="session_started",
             device_id="dev",
             session_id="sess",
             turn_id="turn",
@@ -17,7 +17,7 @@ class SessionEventsTests(unittest.TestCase):
             data={"text": "hello"},
         )
 
-        self.assertEqual(event.event_type, "device_control")
+        self.assertEqual(event.event_type, "session_started")
         self.assertEqual(event.device_id, "dev")
         self.assertEqual(event.session_id, "sess")
         self.assertEqual(event.turn_id, "turn")

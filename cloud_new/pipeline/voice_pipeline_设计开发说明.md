@@ -7,6 +7,7 @@
 ```text
 cloud_new/pipeline/voice_pipeline.py
 cloud_new/pipeline/pre_agent_router.py
+cloud_new/pipeline/control_intent_classifier.py
 cloud_new/pipeline/types.py
 cloud_new/pipeline/events.py
 cloud_new/pipeline/__init__.py
@@ -14,8 +15,9 @@ cloud_new/pipeline/__init__.py
 
 职责划分：
 
-- `voice_pipeline.py`：ASR -> Agent stream -> 句子切分 -> TTS streaming -> PCM chunk 的核心编排。
-- `pre_agent_router.py`：Agent 前的空文本、stop、end session、device action 和普通文本路由。
+- `voice_pipeline.py`：ASR -> Agent stream -> 句子切分 -> TTS synthesize -> PCM chunk 的核心编排。
+- `pre_agent_router.py`：Agent 前的空文本、明确控制 exact route、疑似控制 trigger lexicon 和普通文本路由。
+- `control_intent_classifier.py`：对疑似控制长文本做非流式 LLM JSON 分类，解析白名单结果，失败时回退 normal。
 - `types.py`：pipeline 与 app 层共享的 session、turn、audio 输入和 ID 派生类型。
 - `events.py`：轻量 session/error event 数据结构。
 - `__init__.py`：导出 pipeline 对外使用的类型和函数。
@@ -34,7 +36,13 @@ cloud_new/pipeline/__init__.py
        |      v
        |  +----------------------------+
        |  | pre_agent_router.py        |
-       |  | Agent 前控制路由            |
+       |  | exact route / trigger      |
+       |  +----------------------------+
+       |              |
+       |              v
+       |  +----------------------------+
+       |  | control_intent_classifier  |
+       |  | clients.llm_client.complete|
        |  +----------------------------+
        |
        v
@@ -47,7 +55,7 @@ cloud_new/pipeline/__init__.py
        |      |      v
        |      |  +----------------------------+
        |      |  | clients.tts_client         |
-       |      |  | TTS streaming provider     |
+       |      |  | TTS synthesize provider     |
        |      |  +----------------------------+
        |      |
        |      v
@@ -79,7 +87,6 @@ class VoicePipelineConfig:
     target_sample_rate: int = 16000
     target_channels: int = 1
     target_gain_db: int = 0
-    min_sentence_chars: int = 10
     max_sentence_chars: int = 20
     warmup_user_text: str = "用户已唤醒，请给一句简短问候。"
 ```
@@ -87,8 +94,8 @@ class VoicePipelineConfig:
 说明：
 
 - `target_*` 是设备输出 PCM 约束，必须和固件播放格式保持一致。
-- `min_sentence_chars / max_sentence_chars` 当前主要体现到 Agent 短句 prompt 和测试配置；真实切句不按长度强制 flush。
-- TTS raw streaming 输出会经 `StreamingPcmResampler` 或 `normalize_tts_audio()` 转为设备 PCM。
+- `max_sentence_chars` 是单个 `reply_text` / TTS request 的硬上限；未遇到完整句标点时，达到该长度也必须 flush。
+- TTS raw one-shot 输出会经 `normalize_tts_audio()` 转为设备 PCM。
 
 ### `PipelineAudioChunk`
 
@@ -111,7 +118,7 @@ class PipelineAudioChunk:
 - `PipelineAudioChunk` 是 pipeline 交给 app 层的最小可播放音频单元。
 - `text` 是该段 PCM 对应的句子文本。
 - `chunk_index` 是句子序号，从一开始递增。
-- 同一句 TTS streaming 可产生多个相同 `chunk_index` 的 PCM chunk。
+- 同一句 TTS synthesize 产生一个相同 `chunk_index` 的 PCM chunk；chunk 对应该短句完整 provider 音频归一化后的 PCM。
 - `pcm_bytes` 已是设备可播放 PCM。
 - 不包含 `agent_session_key`、provider token、cookie、模型路径或设备下行 JSON metadata。
 
@@ -124,8 +131,8 @@ ReplyTextSender = Callable[..., Awaitable[None]]
 
 说明：
 
-- `send_reply_text` 在每句进入 TTS 前调用。
-- `send_chunk` 在每个 PCM chunk 归一化完成后调用。
+- `send_reply_text` 在每句首段有效 PCM 发送前调用一次。
+- `send_chunk` 在每句非空归一化 PCM 准备好后调用。
 - `VoicePipeline` 不知道这些回调内部如何映射到 WebSocket JSON 或 binary frame。
 
 ### `PipelineError`
@@ -271,7 +278,7 @@ async def run_text_turn(
        v        +----------------------------+
 +----------------------------+
 | _sentences_from_delta      |
-| 累积字符并按句末标点切句    |
+| 按标点和长度上限切句        |
 +-------------+--------------+
               |
               v
@@ -282,14 +289,14 @@ async def run_text_turn(
        | 否   | 是
        v      v
 +-------------+   +----------------------------+
-| 继续消费     |   | send_reply_text            |
-| stream       |   | 文本先于音频                |
+| 继续消费     |   | _stream_sentence_to_pcm    |
+| stream       |   | TTS 首段 PCM 前发文本       |
 +-------------+   +-------------+--------------+
                                |
                                v
                   +----------------------------+
-                  | _stream_sentence_to_pcm    |
-                  | TTS streaming -> PCM       |
+                  | TTS synthesize -> PCM       |
+                  | send_reply_text + chunk    |
                   +-------------+--------------+
                                 |
                                 v
@@ -316,10 +323,10 @@ async def run_text_turn(
 2. 构造 `AgentRequest`。
 3. 消费 `agent_client.stream()`。
 4. 处理 `delta / done`。
-5. 句子 ready 时先调用 `send_reply_text`。
-6. 调用 `_stream_sentence_to_pcm()`。
-7. 对 TTS streaming 输出逐片归一化。
-8. 生成并发送 `PipelineAudioChunk`。
+5. 句子 ready 时调用 `_stream_sentence_to_pcm()`。
+6. 对 TTS synthesize 输出做 one-shot 归一化。
+7. 首个有效 PCM 发送前调用一次 `send_reply_text`。
+8. 生成并发送对应的 `PipelineAudioChunk`。
 9. 无可播文本时抛 `agent_empty_reply`。
 
 ### `run_wake_turn()`
@@ -330,6 +337,7 @@ async def run_wake_turn(
     device_id: str,
     session_id: str,
     agent_session_key: str,
+    turn_id: str | None = None,
     trace_id: str | None = None,
     send_chunk: ChunkSender,
     send_reply_text: ReplyTextSender | None = None,
@@ -343,6 +351,8 @@ user_text = config.warmup_user_text
 kind = "wake_greeting"
 agent_hint = "用户刚刚唤醒设备，请用一句简短问候回应。"
 ```
+
+`DeviceSession` 在 `wake_start(cold_start_warmup=true)` 入队成功后传入 server-owned `turn_id`，因此 wake greeting 对设备仍表现为标准 `turn_new -> output_text -> binary PCM -> turn_done`。
 
 ### `set_cancel_requested()`
 
@@ -408,7 +418,7 @@ agent_hint
 `_build_agent_hint()` 会把上层传入的 route hint 与短句输出约束合并：
 
 ```text
-请用自然口语短句回答。优先一到两句，每句10到20个汉字。
+请用自然口语短句回答。优先一到两句，使用 。！？!?； 断句，每句话尽量不超过20个字符。
 仅使用3500常用汉字、常见口语地名设备字和常见标点，数字请改用中文数字表达。
 不要输出表情符号、英文、阿拉伯数字和生僻字。
 ```
@@ -421,7 +431,7 @@ agent_hint
 
 - 记录首个 delta 延迟日志。
 - 调用 `_sentences_from_delta(delta, sentence_chars)`。
-- 当句子 ready 时，进入 `reply_text -> TTS streaming -> PCM`。
+- 当句子 ready 时，进入 `TTS synthesize -> 有效 PCM 前 reply_text -> PCM`。
 
 ### `done`
 
@@ -433,16 +443,17 @@ agent_hint
 
 ## 7. 字符与分句规则
 
-当前只按句末标点切 TTS：
+当前优先按完整句标点切 TTS，并用长度上限兜底：
 
 ```python
-_SENTENCE_PUNCTUATION = set("。！？!?")
+_SENTENCE_PUNCTUATION = set("。！？!?；")
 ```
 
 规则：
 
-- `。！？!?` 触发句子 ready。
-- 逗号、顿号、冒号和小数点不切句。
+- `。！？!?；` 触发句子 ready。
+- 逗号、顿号、冒号、英文分号和小数点不切句。
+- 未遇到完整句标点但累计达到 `max_sentence_chars` 时，必须强制切分。
 - Agent done 会 flush 剩余文本。
 - `_flush_sentence()` 会丢弃空文本和纯标点文本。
 - `_is_common_display_char()` 用 AI Footer 字符边界过滤 LLM 输出。
@@ -455,7 +466,7 @@ _SENTENCE_PUNCTUATION = set("。！？!?")
 - `_DISPLAY_EXTRA_HANZI`：业务额外允许的地名、设备、口语等汉字。
 - `_DISPLAY_EXTRA_CHARS`：额外允许的中文/英文标点。
 
-## 8. TTS streaming 与音频归一化
+## 8. TTS synthesize 与音频归一化
 
 `_stream_sentence_to_pcm()` 是每句文本到设备 PCM 的实现入口。
 
@@ -474,8 +485,8 @@ _SENTENCE_PUNCTUATION = set("。！？!?")
               |
               v
 +----------------------------+
-| tts_client.stream_synthesize |
-| 获取 provider TTS stream     |
+| tts_client.synthesize        |
+| 获取 provider 短句完整音频     |
 +------+------+----------------+
        |      |
        |      | TtsError
@@ -487,8 +498,8 @@ _SENTENCE_PUNCTUATION = set("。！？!?")
        |  +----------------------------+
        v
 +----------------------------+
-| _normalize_tts_stream      |
-| 逐片归一化为设备 PCM       |
+| normalize_tts_audio         |
+| one-shot 归一化为设备 PCM    |
 +-------------+--------------+
               |
               v
@@ -510,7 +521,7 @@ _SENTENCE_PUNCTUATION = set("。！？!?")
                                 |
                                 v
                   +----------------------------+
-                  | TTS stream 结束?           |
+                  | 短句音频已发送?             |
                   +------+------+--------------+
                          |      |
                          | 否   | 是
@@ -522,7 +533,7 @@ _SENTENCE_PUNCTUATION = set("。！？!?")
                                            | 是   | 否
                                            v      v
                                   +------------------+   +----------------------------+
-                                  | PipelineError    |   | TTS stream 完成            |
+                                  | PipelineError    |   | TTS synthesize 完成        |
                                   | normalize_failed |   +----------------------------+
                                   +------------------+
 ```
@@ -530,11 +541,13 @@ _SENTENCE_PUNCTUATION = set("。！？!?")
 阶段：
 
 1. 调用 `_build_tts_request()`。
-2. 调用 `self._tts_client.stream_synthesize(tts_request)`。
-3. 调用 `_normalize_tts_stream()` 逐片归一化。
-4. 每个非空归一化片段构造 `PipelineAudioChunk`。
-5. 调用 `send_chunk(chunk)`。
-6. 记录 TTS stream 耗时、PCM chunk 数量和 PCM 字节数。
+2. 调用 `self._tts_client.synthesize(tts_request)`。
+3. 调用 `normalize_tts_audio()` 做 one-shot 归一化。
+4. 遇到非空归一化 PCM 时，先调用一次 `send_reply_text(text, kind, chunk_index)`。
+5. 该短句归一化 PCM 直接构造一个 `PipelineAudioChunk`。
+6. 云端不再做 TTS 内部流式分片或 200ms PCM 聚合，播放缓冲交由设备侧处理。
+7. 调用 `send_chunk(chunk)`。
+8. 记录 TTS synthesize 耗时、PCM chunk 数量和 PCM 字节数。
 
 `_build_tts_request()` 当前输出配置：
 
@@ -542,11 +555,11 @@ _SENTENCE_PUNCTUATION = set("。！？!?")
 TtsOutputConfig(mode="bytes", preferred_format="raw")
 ```
 
-`_normalize_tts_stream()` 处理 raw PCM：
+`normalize_tts_audio()` 处理 raw PCM：
 
 ```text
 +----------------------------+
-| 读取第一个 TtsAudioRef      |
+| 读取 TtsAudioRef            |
 +-------------+--------------+
               |
               v
@@ -575,8 +588,8 @@ TtsOutputConfig(mode="bytes", preferred_format="raw")
                                                | 是   | 否
                                                v      v
                                     +------------------+   +----------------------------+
-                                    | 每个 PCM chunk   |   | StreamingPcmResampler     |
-                                    | normalize 包装   |   | 增量重采样                 |
+                                    | PCM 直接包装     |   | FFmpeg/libsoxr            |
+                                    |                  |   | one-shot 重采样            |
                                     +--------+---------+   +-------------+--------------+
                                              |                         |
                                              v                         v
@@ -585,25 +598,24 @@ TtsOutputConfig(mode="bytes", preferred_format="raw")
                                     +------------------------------------------+
 ```
 
-`_normalize_tts_stream()` 处理 raw PCM：
+`normalize_tts_audio()` 处理 raw PCM：
 
-- 先读取第一个 `TtsAudioRef` 判断格式。
+- 读取 `TtsAudioRef` 判断格式。
 - `pcm / pcm_s16le / s16le / raw` 视为 raw PCM。
 - 来源采样率缺省为 `32000`。
 - 来源声道缺省为 `1`。
-- 如果目标格式、采样率、声道和增益已经匹配，则每片 PCM 直接经 `normalize_tts_audio()` 包装后输出。
-- 如果不匹配，则创建 `StreamingPcmResampler` 增量重采样。
+- 如果目标格式、采样率、声道和增益已经匹配，则直接包装后输出。
+- 如果不匹配，则使用 FFmpeg/libsoxr one-shot 重采样。
 
-`_normalize_tts_stream()` 处理非 raw provider 音频：
+`normalize_tts_audio()` 处理非 raw provider 音频：
 
-- 当前只作为 one-shot fallback。
 - 每个完整 `TtsAudioRef` 独立调用 `normalize_tts_audio()`。
 - 归一化失败映射为 `audio_normalize_failed`。
 
-当前主路径是 provider streaming TTS：
+当前主路径是 provider 非流式 TTS：
 
-- `VoicePipeline` 调用 `TtsClient.stream_synthesize()`。
-- 设备侧播放体验来自 Agent SSE 句子级增量和 TTS streaming PCM chunk 尽快下发。
+- `VoicePipeline` 调用 `TtsClient.synthesize()`。
+- 设备侧播放体验来自 Agent SSE 句子级增量和短句级 TTS synthesize；Cloud 不再做 200ms PCM 聚合。
 - `PipelineAudioChunk` 只承载 PCM 与对应文本，是否发 JSON/binary 由 `DeviceSession` 决定。
 
 ## 9. pre_agent_router 实现
@@ -661,7 +673,6 @@ class PreAgentRouteResult:
     should_call_agent: bool
     intent_type: str
     user_text: str
-    device_action_hint: str | None = None
     agent_hint: str | None = None
     reason: str | None = None
 ```
@@ -671,18 +682,15 @@ class PreAgentRouteResult:
 1. trim 输入文本。
 2. 剥离首尾常见标点。
 3. 空文本返回 `intent_type="empty"`。
-4. 命中结束词返回 `intent_type="end_session"`。
-5. 命中 stop 短句返回 `intent_type="stop"`。
-6. 命中设备动作返回 `intent_type="device_action"`。
-7. 其他文本返回 `intent_type="normal"`。
+4. 命中 stop exact 短句返回 `intent_type="stop_output"`。
+5. 其他文本返回 `intent_type="normal"`。
 
 stop 判断规则：
 
-- 先去掉空白和常见标点。
-- 否定 stop 文本优先排除。
-- compact 后长度超过 `_SHORT_STOP_MATCH_MAX_CHARS` 不当作 stop。
+- 只剥离整句首尾常见标点。
 - 英文控制词使用 casefold。
-- 中文短句按 compact 文本宽松匹配。
+- 中文短句必须 exact/canonical 命中。
+- 否定句、长句、结束会话和设备动作文本都继续进入 Agent。
 
 ## 10. types.py
 
@@ -745,7 +753,7 @@ class AudioTurnInput:
 
 - Agent stream 每次事件处理后。
 - 每个句子进入 TTS 前。
-- TTS streaming 每个归一化 chunk 后。
+- TTS synthesize 完成并归一化后。
 - `send_chunk` 前。
 
 取消时抛出：
@@ -768,7 +776,7 @@ PipelineError(code="turn_cancelled")
 | Agent empty reply | `agent_empty_reply` |
 | TTS busy | `tts_provider_busy` |
 | 其他 TTS error | `tts_failed` |
-| TTS stream empty PCM | `audio_normalize_failed` |
+| TTS synthesize empty PCM | `audio_normalize_failed` |
 | normalize error | `audio_normalize_failed` |
 | cancel | `turn_cancelled` |
 | 非预期异常 | `internal_error` |
@@ -781,11 +789,12 @@ pipeline 单测只验证编排行为，不验证设备 WebSocket：
 - 空 transcript 和噪声 transcript。
 - 控制词不被噪声过滤误杀。
 - `run_text_turn()` 生成 PCM chunk。
-- `reply_text` 先于 PCM chunk。
+- `reply_text` 在该句首段有效 PCM 前发送一次。
 - Agent hint 拼接。
 - 标点切句和 done flush。
-- TTS `stream_synthesize()` 调用。
-- raw PCM streaming 归一化和重采样。
+- TTS `synthesize()` 调用。
+- raw PCM one-shot 归一化和重采样。
+- 短句 PCM 直接下发。
 - provider error 映射。
 - wake greeting。
 - cancel。
@@ -799,7 +808,7 @@ pipeline 单测只验证编排行为，不验证设备 WebSocket：
 - `turn_done / session_close`。
 - 下行音频 frame。
 - 同 `device_id` 连接替换。
-- `input_audio_idle_timeout / no_voice_timeout`。
+- `input_audio_idle_timeout`。
 
 默认验证命令：
 
