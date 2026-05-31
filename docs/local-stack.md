@@ -32,10 +32,10 @@ bash cloud_new/scripts/stop_gpt_sovits_api.sh
 |---|---|---|
 | `PIXEL_SOUL_GATEWAY_PORT` | `8765` | gateway WebSocket 端口 |
 | `PIXEL_SOUL_ASR_PORT` | `8001` | Qwen3-ASR wrapper 端口 |
-| `PIXEL_SOUL_ASR_STREAMING` | `0` | `1` 时使用 streaming ASR wrapper；外部设备协议仍是 ai-session binary input audio |
+| `PIXEL_SOUL_ASR_STREAMING` | `0` | 旧兼容开关；优先使用 `asr_client.config.json` 的 `streaming_enabled` |
 | `PIXEL_SOUL_TTS_PORT` | `9880` | GPT-SoVITS API 端口 |
 | `PIXEL_SOUL_LOCAL_AGENT_PROVIDER` | `mock` | 本地默认 Agent provider |
-| `PIXEL_SOUL_VAD_PROVIDER` | `off` | Cloud 默认不启用 server-side VAD；设备侧 VAD 断流后由 500ms gap 触发 ASR final |
+| `PIXEL_SOUL_VAD_PROVIDER` | `off` | Cloud 默认不启用 server-side VAD；设备侧 VAD 断流后由 200ms gap 触发 ASR final |
 | `PIXEL_SOUL_SMOKE_ENDPOINT_SILENCE_MS` | `1200` | 历史 smoke 尾静音配置；当前主路径更依赖停止上行 PCM 触发 gap final |
 
 ## Smoke 覆盖
@@ -50,7 +50,7 @@ bash cloud_new/scripts/stop_gpt_sovits_api.sh
 session_start
   -> session_start_ack
   -> binary input audio
-  -> 500ms input audio gap
+  -> 200ms input audio gap
   -> turn_new
   -> output_text
   -> binary output audio
@@ -68,7 +68,7 @@ export PIXEL_SOUL_TTS_SMOKE_TEXT=你好
 ## 注意
 
 - BOOT 后长期无 WakeNet 收到 `session_close(reason="input_audio_idle_timeout")` 是正常收口。
-- `PIXEL_SOUL_ASR_STREAMING=1` 只改变 Cloud 内部 ASR provider，不改变设备外部 WebSocket 协议。
+- `asr_client.config.json` 的 `streaming_enabled` 只改变 Cloud 内部 ASR provider，不改变设备外部 WebSocket 协议。
 - provider 真实 endpoint、API key、cookie、token 不应写入 smoke record 或文档。
 ## Windows gateway + WSL providers
 
@@ -83,9 +83,8 @@ export PIXEL_SOUL_TTS_SMOKE_TEXT=你好
 
 ```text
 CLOUD_NEW_PORT=8769
-PIXEL_SOUL_ASR_STREAMING=1
 PIXEL_SOUL_VAD_PROVIDER=off
 PIXEL_SOUL_VAD_MODEL_PATH=models/silero-vad-onnx/silero_vad.onnx
 ```
 
-Silero ONNX 模型仍可放在 `models/silero-vad-onnx/silero_vad.onnx` 供显式实验使用，`models/` 已被 `.gitignore` 忽略；真实设备主路径默认不启用 Cloud Silero/RMS VAD。
+建议在 `deploy/local/config/asr_client.config.json` 中设置 `"streaming_enabled": false`，降低 Qwen3 streaming vLLM 对显存的常驻占用；`PIXEL_SOUL_ASR_STREAMING` 只作为旧配置兜底。Silero ONNX 模型仍可放在 `models/silero-vad-onnx/silero_vad.onnx` 供显式实验使用，`models/` 已被 `.gitignore` 忽略；真实设备主路径默认不启用 Cloud Silero/RMS VAD。

@@ -87,14 +87,21 @@ class VoicePipelineConfig:
     target_sample_rate: int = 16000
     target_channels: int = 1
     target_gain_db: int = 0
-    max_sentence_chars: int = 20
+    min_sentence_chars: int = 5
+    max_sentence_chars: int = 25
+    tts_prefetch_queue_size: int = 3
+    tts_concurrency: int = 1
     warmup_user_text: str = "用户已唤醒，请给一句简短问候。"
 ```
 
 说明：
 
 - `target_*` 是设备输出 PCM 约束，必须和固件播放格式保持一致。
+- `min_sentence_chars` 是标点触发 TTS 的最小合并阈值，默认 `5`，用于减少过短文本频繁请求 TTS。
 - `max_sentence_chars` 是单个 `reply_text` / TTS request 的硬上限；未遇到完整句标点时，达到该长度也必须 flush。
+- 默认切句目标是 `5~25` 字；Agent done 的尾包允许小于 `5` 字。
+- `tts_prefetch_queue_size` 是未下发 TTS task 的最大预取窗口，默认 `3`。
+- `tts_concurrency` 是同一 turn 内 TTS synthesize 并发数，默认 `1`，避免本地 8GB 显存环境抢占。
 - TTS raw one-shot 输出会经 `normalize_tts_audio()` 转为设备 PCM。
 
 ### `PipelineAudioChunk`
@@ -323,10 +330,10 @@ async def run_text_turn(
 2. 构造 `AgentRequest`。
 3. 消费 `agent_client.stream()`。
 4. 处理 `delta / done`。
-5. 句子 ready 时调用 `_stream_sentence_to_pcm()`。
-6. 对 TTS synthesize 输出做 one-shot 归一化。
-7. 首个有效 PCM 发送前调用一次 `send_reply_text`。
-8. 生成并发送对应的 `PipelineAudioChunk`。
+5. 句子 ready 时创建 `_synthesize_sentence_to_pcm()` task，继续消费 Agent stream。
+6. TTS task 对 `synthesize()` 输出做 one-shot 归一化。
+7. 下发阶段按 `chunk_index` 顺序等待 task 完成。
+8. 首个有效 PCM 发送前调用一次 `send_reply_text`，再发送 `PipelineAudioChunk`。
 9. 无可播文本时抛 `agent_empty_reply`。
 
 ### `run_wake_turn()`
@@ -418,7 +425,9 @@ agent_hint
 `_build_agent_hint()` 会把上层传入的 route hint 与短句输出约束合并：
 
 ```text
-请用自然口语短句回答。优先一到两句，使用 。！？!?； 断句，每句话尽量不超过20个字符。
+请使用自然、连贯、完整的中文口语回答，避免换行、列表、Markdown、emoji、英文缩写和复杂符号。
+使用 。！？!?； 断句。
+每句话尽可能保持五到二十五个字；如果文本较长，请拆成多句，不要省略必要内容。
 仅使用3500常用汉字、常见口语地名设备字和常见标点，数字请改用中文数字表达。
 不要输出表情符号、英文、阿拉伯数字和生僻字。
 ```
@@ -443,7 +452,7 @@ agent_hint
 
 ## 7. 字符与分句规则
 
-当前优先按完整句标点切 TTS，并用长度上限兜底：
+当前先合并过短文本，再优先按完整句标点切 TTS，并用长度上限兜底：
 
 ```python
 _SENTENCE_PUNCTUATION = set("。！？!?；")
@@ -451,10 +460,11 @@ _SENTENCE_PUNCTUATION = set("。！？!?；")
 
 规则：
 
-- `。！？!?；` 触发句子 ready。
+- `。！？!?；` 在累计文本达到 `min_sentence_chars` 后触发句子 ready。
+- 累计文本不足 `min_sentence_chars` 时继续合并，避免过短文本频繁 TTS。
 - 逗号、顿号、冒号、英文分号和小数点不切句。
 - 未遇到完整句标点但累计达到 `max_sentence_chars` 时，必须强制切分。
-- Agent done 会 flush 剩余文本。
+- Agent done 会 flush 剩余文本，尾包允许小于 `min_sentence_chars`。
 - `_flush_sentence()` 会丢弃空文本和纯标点文本。
 - `_is_common_display_char()` 用 AI Footer 字符边界过滤 LLM 输出。
 - 常用汉字、ASCII 可显示字符和允许的中文标点可以进入句子 buffer。
@@ -468,7 +478,7 @@ _SENTENCE_PUNCTUATION = set("。！？!?；")
 
 ## 8. TTS synthesize 与音频归一化
 
-`_stream_sentence_to_pcm()` 是每句文本到设备 PCM 的实现入口。
+`_synthesize_sentence_to_pcm()` 是每句文本到设备 PCM 的准备入口；`run_text_turn()` 负责按顺序下发准备好的 chunk。
 
 业务流程图：
 
@@ -540,11 +550,11 @@ _SENTENCE_PUNCTUATION = set("。！？!?；")
 
 阶段：
 
-1. 调用 `_build_tts_request()`。
-2. 调用 `self._tts_client.synthesize(tts_request)`。
-3. 调用 `normalize_tts_audio()` 做 one-shot 归一化。
-4. 遇到非空归一化 PCM 时，先调用一次 `send_reply_text(text, kind, chunk_index)`。
-5. 该短句归一化 PCM 直接构造一个 `PipelineAudioChunk`。
+1. 句子 ready 后创建 TTS task，并受 `tts_concurrency` 限制。
+2. task 内调用 `_build_tts_request()` 和 `self._tts_client.synthesize(tts_request)`。
+3. task 内调用 `normalize_tts_audio()` 做 one-shot 归一化。
+4. task 返回该短句对应的 `PipelineAudioChunk` 列表。
+5. `run_text_turn()` 按 `chunk_index` 顺序等待 task，首个有效 PCM 前调用一次 `send_reply_text(text, kind, chunk_index)`。
 6. 云端不再做 TTS 内部流式分片或 200ms PCM 聚合，播放缓冲交由设备侧处理。
 7. 调用 `send_chunk(chunk)`。
 8. 记录 TTS synthesize 耗时、PCM chunk 数量和 PCM 字节数。
@@ -615,7 +625,7 @@ TtsOutputConfig(mode="bytes", preferred_format="raw")
 当前主路径是 provider 非流式 TTS：
 
 - `VoicePipeline` 调用 `TtsClient.synthesize()`。
-- 设备侧播放体验来自 Agent SSE 句子级增量和短句级 TTS synthesize；Cloud 不再做 200ms PCM 聚合。
+- 设备侧播放体验来自 Agent SSE 句子级增量、短句级 TTS synthesize 和有序 TTS task 预取；Cloud 不再做 200ms PCM 聚合。
 - `PipelineAudioChunk` 只承载 PCM 与对应文本，是否发 JSON/binary 由 `DeviceSession` 决定。
 
 ## 9. pre_agent_router 实现
@@ -755,6 +765,7 @@ class AudioTurnInput:
 - 每个句子进入 TTS 前。
 - TTS synthesize 完成并归一化后。
 - `send_chunk` 前。
+- turn 取消时，未下发的 TTS task 会被取消并清理。
 
 取消时抛出：
 
@@ -793,6 +804,7 @@ pipeline 单测只验证编排行为，不验证设备 WebSocket：
 - Agent hint 拼接。
 - 标点切句和 done flush。
 - TTS `synthesize()` 调用。
+- TTS task 预取与按序下发。
 - raw PCM one-shot 归一化和重采样。
 - 短句 PCM 直接下发。
 - provider error 映射。

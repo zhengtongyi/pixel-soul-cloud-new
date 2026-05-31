@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from cloud_new.clients.tts_client import (
+    CosyVoiceVoicePreset,
     GptSovitsVoicePreset,
     TtsClientConfig,
     TtsOutputConfig,
@@ -20,6 +21,55 @@ from cloud_new.clients.tts_client import (
 
 
 class TtsClientStreamingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cosyvoice_streams_raw_chunks_from_tts_endpoint(self) -> None:
+        with _GptSovitsStreamingServer([b"pcm0", b"pcm1"], delay_after_first_s=0.25) as server:
+            client = create_tts_client(
+                TtsClientConfig(
+                    provider="cosyvoice_api",
+                    url=server.base_url,
+                    endpoint_path="/tts",
+                    provider_mode="streaming",
+                    default_voice_id="voice0",
+                    default_text_language="zh",
+                    voices={
+                        "voice0": CosyVoiceVoicePreset(
+                            voice_id="voice0",
+                            prompt_audio_path="/mnt/d/voice0.wav",
+                            prompt_text="你好，小智",
+                            speaker="小智",
+                        )
+                    },
+                )
+            )
+            try:
+                stream = client.stream_synthesize(
+                    TtsRequest(
+                        text="  你好，我是像素魂。 ",
+                        voice=TtsVoiceConfig(language=None),
+                        output=TtsOutputConfig(mode="bytes", preferred_format="raw"),
+                        trace_id="stream-test",
+                    )
+                )
+
+                first = await asyncio.wait_for(anext(stream), timeout=0.2)
+                rest = [chunk async for chunk in stream]
+            finally:
+                await client.close()
+
+        chunks = [first, *rest]
+        self.assertEqual([chunk.bytes_data for chunk in chunks], [b"pcm0", b"pcm1"])
+        self.assertEqual(chunks[0].format, "raw")
+
+        self.assertEqual(server.paths, ["/tts"])
+        payload = server.payloads[0]
+        self.assertEqual(payload["text"], "你好，我是像素魂。")
+        self.assertEqual(payload["text_lang"], "zh")
+        self.assertEqual(payload["prompt_audio_path"], "/mnt/d/voice0.wav")
+        self.assertEqual(payload["prompt_text"], "你好，小智")
+        self.assertEqual(payload["speaker"], "小智")
+        self.assertEqual(payload["stream"], True)
+        self.assertEqual(payload["format"], "raw")
+
     async def test_gpt_sovits_streams_v2_raw_chunks_from_tts_endpoint(self) -> None:
         with _GptSovitsStreamingServer([b"pcm0", b"pcm1"], delay_after_first_s=0.25) as server:
             client = create_tts_client(

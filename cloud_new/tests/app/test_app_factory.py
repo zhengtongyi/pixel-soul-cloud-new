@@ -112,6 +112,10 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
             patch("cloud_new.app.factory.create_agent_client_from_config_file", return_value=agent_client) as create_agent,
             patch("cloud_new.app.factory.create_llm_client_from_config_file", return_value=object()) as create_llm,
             patch("cloud_new.app.factory.create_tts_client_from_config_file", return_value=tts_client) as create_tts,
+            patch(
+                "cloud_new.app.factory.load_asr_client_config",
+                return_value=AsrClientConfig(provider="qwen3_api", streaming_enabled=False),
+            ),
         ):
             gateway = create_gateway_from_config_files(
                 asr_config_path=asr_path,
@@ -197,14 +201,19 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
         streaming_client = object()
 
         with (
-            patch.dict("os.environ", {"PIXEL_SOUL_ASR_STREAMING": "1"}),
+            patch.dict("os.environ", {}, clear=True),
             patch("cloud_new.app.factory.create_asr_client_from_config_file", return_value=asr_client),
             patch("cloud_new.app.factory.create_agent_client_from_config_file", return_value=agent_client),
             patch("cloud_new.app.factory.create_llm_client_from_config_file", return_value=object()),
             patch("cloud_new.app.factory.create_tts_client_from_config_file", return_value=tts_client),
             patch(
                 "cloud_new.app.factory.load_asr_client_config",
-                return_value=AsrClientConfig(provider="qwen3_api", url="http://127.0.0.1:8001", timeout_s=5),
+                return_value=AsrClientConfig(
+                    provider="qwen3_api",
+                    url="http://127.0.0.1:8001",
+                    timeout_s=5,
+                    streaming_enabled=True,
+                ),
             ),
             patch("cloud_new.app.factory.Qwen3StreamingApiAsrClient", return_value=streaming_client) as streaming_cls,
         ):
@@ -219,6 +228,30 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(session, DeviceSession)
         self.assertIsNotNone(session._streaming_asr_factory)
         streaming_cls.assert_called_once()
+
+    async def test_create_gateway_from_config_files_disables_streaming_asr_factory_from_config(self) -> None:
+        with (
+            patch.dict("os.environ", {"PIXEL_SOUL_ASR_STREAMING": "1"}),
+            patch("cloud_new.app.factory.create_asr_client_from_config_file", return_value=object()),
+            patch("cloud_new.app.factory.create_agent_client_from_config_file", return_value=object()),
+            patch("cloud_new.app.factory.create_llm_client_from_config_file", return_value=object()),
+            patch("cloud_new.app.factory.create_tts_client_from_config_file", return_value=object()),
+            patch(
+                "cloud_new.app.factory.load_asr_client_config",
+                return_value=AsrClientConfig(provider="qwen3_api", streaming_enabled=False),
+            ),
+            patch("cloud_new.app.factory.Qwen3StreamingApiAsrClient") as streaming_cls,
+        ):
+            gateway = create_gateway_from_config_files()
+
+        session = gateway._device_session_factory(
+            device_id="device_aabbccddeeff",
+            transport=FakeGatewayWebSocket([]),
+            audio_config=DeviceAudioConfig(),
+            idle_timeout_s=3.0,
+        )
+        self.assertIsInstance(session, DeviceSession)
+        streaming_cls.assert_not_called()
 
 
 class FakeGatewayWebSocket:

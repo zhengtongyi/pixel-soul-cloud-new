@@ -34,7 +34,7 @@ from cloud_new.pipeline.voice_pipeline import PipelineAudioChunk, PipelineError,
 _LOG = logging.getLogger(__name__)
 _BUSY_RECV_POLL_TIMEOUT_S = 0.5
 _DEFAULT_SESSION_IDLE_TIMEOUT_S = 45.0
-_DEFAULT_INPUT_AUDIO_GAP_FINAL_TIMEOUT_S = 0.5
+_DEFAULT_INPUT_AUDIO_GAP_FINAL_TIMEOUT_S = 0.2
 _OUTPUT_HARD_MUTE_S = 3.0
 _ECHO_GUARD_TEXT_TTL_S = 10.0
 _ECHO_GUARD_SHORT_TEXT_CHARS = 2

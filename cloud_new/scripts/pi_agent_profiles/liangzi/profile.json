@@ -1,0 +1,38 @@
+{
+  "name": "liangzi",
+  "host": "0.0.0.0",
+  "port": 8787,
+  "userId": "liangzi_user_001",
+  "model": {
+    "provider": "deepseek",
+    "id": "deepseek-v4-flash",
+    "thinkingLevel": "off",
+    "apiKeyEnv": "DEEPSEEK_API_KEY"
+  },
+  "pi": {
+    "binary": "pi",
+    "noSession": true,
+    "tools": [
+      "read",
+      "memory_find",
+      "memory_upsert",
+      "memory_delete",
+      "weather_query"
+    ]
+  },
+  "skills": {
+    "paths": ["skills"]
+  },
+  "extensions": {
+    "paths": ["extensions/memory.ts", "extensions/weather.ts"]
+  },
+  "memory": {
+    "path": "memory.sqlite"
+  },
+  "logs": {
+    "path": "logs"
+  },
+  "weather": {
+    "cachePath": "weather_cache"
+  }
+}

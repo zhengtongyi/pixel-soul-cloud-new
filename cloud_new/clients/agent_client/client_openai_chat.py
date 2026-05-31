@@ -46,7 +46,7 @@ class OpenAIChatAgentConfig:
     streaming: bool = True
     hermes_profile: str | None = "deepseek-v4-flash"
     hermes_port: int | None = 8645
-    warmup_interval_s: float = 10.0
+    warmup_interval_s: float = 35.0
     warmup_timeout_s: float = 15.0
     warmup_text: str = _WARMUP_TEXT
     warmup_agent_session_key: str = _WARMUP_AGENT_SESSION_KEY
@@ -60,6 +60,7 @@ class OpenAIChatAgentClient:
         self._validate_config()
         self._closing = False
         self._warmup_task: asyncio.Task[None] | None = None
+        self._request_lock = asyncio.Lock()
         self._request_in_progress = False
         self._activity_seen_since_last_tick = False
 
@@ -67,7 +68,8 @@ class OpenAIChatAgentClient:
         validate_agent_request(request_obj, provider=self.provider, max_text_chars=self.config.max_text_chars)
         self._mark_real_request_started()
         try:
-            return await asyncio.to_thread(self._run_sync, request_obj)
+            async with self._request_lock:
+                return await asyncio.to_thread(self._run_sync, request_obj)
         finally:
             self._mark_real_request_finished()
 
@@ -80,25 +82,25 @@ class OpenAIChatAgentClient:
             )
         validate_agent_request(request_obj, provider=self.provider, max_text_chars=self.config.max_text_chars)
         self._mark_real_request_started()
-        iterator = self._stream_sync(request_obj)
         try:
-            while True:
-                event_obj = await asyncio.to_thread(_next_stream_event, iterator)
-                if event_obj is None:
-                    break
-                yield event_obj
+            async with self._request_lock:
+                iterator = self._stream_sync(request_obj)
+                try:
+                    while True:
+                        event_obj = await asyncio.to_thread(_next_stream_event, iterator)
+                        if event_obj is None:
+                            break
+                        yield event_obj
+                finally:
+                    close = getattr(iterator, "close", None)
+                    if close is not None:
+                        try:
+                            close()
+                        except ValueError as exc:
+                            if "generator already executing" not in str(exc):
+                                raise
         finally:
-            try:
-                close = getattr(iterator, "close", None)
-                if close is not None:
-                    try:
-                        close()
-                    except ValueError as exc:
-                        # 取消 turn 时 next() 可能仍在后台线程读 SSE；此时 close 会报 generator already executing。
-                        if "generator already executing" not in str(exc):
-                            raise
-            finally:
-                self._mark_real_request_finished()
+            self._mark_real_request_finished()
 
     async def close(self, *, drain: bool = True, timeout_s: float = 10.0) -> None:
         self._closing = True
@@ -175,7 +177,8 @@ class OpenAIChatAgentClient:
         )
         started_at = time.monotonic()
         try:
-            await asyncio.to_thread(self._run_sync, request_obj)
+            async with self._request_lock:
+                await asyncio.to_thread(self._run_sync, request_obj)
         except Exception as exc:
             _LOG.warning("openai_chat agent warmup failed: %s", exc)
             return

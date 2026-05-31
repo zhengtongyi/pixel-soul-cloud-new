@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .base import TtsClient
+from .client_cosyvoice_api import CosyVoiceApiTtsClient, CosyVoiceApiTtsConfig, CosyVoiceVoicePreset
 from .client_gpt_sovits_api import (
     GptSovitsApiTtsClient,
     GptSovitsApiTtsConfig,
@@ -45,6 +46,9 @@ __all__ = [
     "TTS_TEXT_TOO_LONG",
     "TTS_TIMEOUT",
     "TTS_UNSUPPORTED_PROVIDER",
+    "CosyVoiceApiTtsClient",
+    "CosyVoiceApiTtsConfig",
+    "CosyVoiceVoicePreset",
     "GptSovitsApiTtsClient",
     "GptSovitsApiTtsConfig",
     "GptSovitsVoicePreset",

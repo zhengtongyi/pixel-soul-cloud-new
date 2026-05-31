@@ -52,7 +52,7 @@ Docker 部署可参考 `deploy/docker/config/llm_client.config.json`。该配置
 ### Timeout
 
 - `input_audio_idle_timeout`：session active 后 45 秒未成功进入 Agent/voice job。BOOT 后长期无 WakeNet、上行 PCM 断流或持续无有效 final 都是正常收口。
-- 上行 PCM 断流 500ms 只触发 ASR `finish(reason="input_audio_gap_timeout")`，不是 session close reason。
+- 上行 PCM 断流 200ms 只触发 ASR `finish(reason="input_audio_gap_timeout")`，不是 session close reason。
 - post-session `session_close` 必须带 `session_id`。
 
 ## 安全边界

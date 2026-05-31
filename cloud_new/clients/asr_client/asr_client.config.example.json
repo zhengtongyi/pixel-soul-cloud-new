@@ -7,7 +7,8 @@
       "model": "Qwen3-ASR-06B",
       "language": null,
       "timeout_s": 120,
-      "max_queue_size": 2
+      "max_queue_size": 2,
+      "streaming_enabled": false
     },
     "qwen3_local": {
       "enabled": false,

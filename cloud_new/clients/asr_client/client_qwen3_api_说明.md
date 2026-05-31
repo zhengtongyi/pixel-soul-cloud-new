@@ -51,13 +51,16 @@
       "model": "Qwen3-ASR-06B",
       "language": null,
       "timeout_s": 120,
-      "max_queue_size": 2
+      "max_queue_size": 2,
+      "streaming_enabled": false
     }
   }
 }
 ```
 
 `language` 是 provider 级配置；默认不传，让 Qwen3-ASR 自己识别。当前没有把语言做成单次请求覆盖项。
+
+`streaming_enabled=false` 时，DeviceSession 会缓存设备上行 PCM，并在 200ms 上行断流后通过 `/v1/audio/transcriptions` 做一次性识别。`true` 时会启用 Qwen3 streaming wrapper 和 streaming ASR session；该模式对 GPU/显存占用更高。
 
 ## 返回与日志
 

@@ -13,19 +13,36 @@
       "temperature": 1.0,
       "speed": 1.0,
       "cut_punc": "",
-      "sample_steps": 32,
+      "sample_steps": 16,
       "if_sr": false,
       "default_format": "wav",
       "max_text_chars": 120,
       "max_queue_size": 1,
       "timeout_s": 240,
-      "warmup_interval_s": 10,
+      "warmup_interval_s": 35,
       "warmup_text": "1",
       "voices": {
         "voice0_template": {
           "refer_wav_path": "voice/voice0_template.wav",
           "prompt_text_path": "voice/voice0_template.txt",
           "prompt_language": "zh"
+        }
+      }
+    },
+    "cosyvoice_api": {
+      "url": "http://127.0.0.1:9881/",
+      "endpoint_path": "/tts",
+      "provider_mode": "streaming",
+      "default_voice_id": "voice0_template",
+      "default_format": "wav",
+      "default_text_language": "zh",
+      "max_text_chars": 200,
+      "max_queue_size": 1,
+      "timeout_s": 240,
+      "voices": {
+        "voice0_template": {
+          "prompt_audio_path": "voice/voice0_template.wav",
+          "prompt_text_path": "voice/voice0_template.txt"
         }
       }
     },

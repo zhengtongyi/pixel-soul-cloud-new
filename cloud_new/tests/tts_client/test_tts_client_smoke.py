@@ -13,6 +13,7 @@ from typing import Any
 
 from cloud_new.audio import normalize_tts_audio
 from cloud_new.clients.tts_client import (
+    CosyVoiceVoicePreset,
     GptSovitsVoicePreset,
     TtsAudioRef,
     TtsClientConfig,
@@ -153,6 +154,51 @@ class TtsClientSmokeTests(unittest.TestCase):
         self.assertIs(config.upload_files, True)
         self.assertEqual(config.voices["voice0"].prompt_text, "你好，小智")
 
+    def test_config_loads_cosyvoice_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            prompt_wav = root / "prompt.wav"
+            prompt_txt = root / "prompt.txt"
+            config_path = root / "tts_client.config.json"
+            prompt_wav.write_bytes(_make_wav_bytes(sample_rate=24000, channels=1, frames=24))
+            prompt_txt.write_text("你好，小智", encoding="utf-8")
+            config_path.write_text(
+                """
+                {
+                  "default_provider": "cosyvoice_api",
+                  "providers": {
+                    "cosyvoice_api": {
+                      "url": "http://127.0.0.1:9881/",
+                      "endpoint_path": "/tts",
+                      "provider_mode": "streaming",
+                      "default_voice_id": "voice0",
+                      "default_format": "wav",
+                      "default_text_language": "zh",
+                      "voices": {
+                        "voice0": {
+                          "prompt_audio_path": "prompt.wav",
+                          "prompt_text_path": "prompt.txt",
+                          "speaker": "小智"
+                        }
+                      }
+                    }
+                  }
+                }
+                """,
+                encoding="utf-8",
+            )
+
+            config = load_tts_client_config(config_path)
+
+        self.assertEqual(config.provider, "cosyvoice_api")
+        self.assertEqual(config.url, "http://127.0.0.1:9881/")
+        self.assertEqual(config.endpoint_path, "/tts")
+        self.assertEqual(config.provider_mode, "streaming")
+        self.assertEqual(config.default_voice_id, "voice0")
+        self.assertEqual(config.voices["voice0"].prompt_audio_path, str(prompt_wav.resolve()))
+        self.assertEqual(config.voices["voice0"].prompt_text, "你好，小智")
+        self.assertEqual(config.voices["voice0"].speaker, "小智")
+
     def test_factory_creates_gpt_sovits_api_client(self) -> None:
         client = create_tts_client(
             TtsClientConfig(
@@ -177,9 +223,24 @@ class TtsClientSmokeTests(unittest.TestCase):
         with self.assertRaises(TtsInputError):
             create_tts_client(TtsClientConfig(provider="voxcpm_local"))
 
-    def test_factory_rejects_removed_cosyvoice_provider(self) -> None:
-        with self.assertRaises(TtsInputError):
-            create_tts_client(TtsClientConfig(provider="cosyvoice_api"))
+    def test_factory_creates_cosyvoice_api_client(self) -> None:
+        client = create_tts_client(
+            TtsClientConfig(
+                provider="cosyvoice_api",
+                url="http://127.0.0.1:9881/",
+                default_voice_id="voice0",
+                voices={
+                    "voice0": CosyVoiceVoicePreset(
+                        voice_id="voice0",
+                        prompt_audio_path="/tmp/prompt.wav",
+                        prompt_text="你好，小智",
+                    )
+                },
+            )
+        )
+
+        self.assertEqual(client.provider, "cosyvoice_api")
+        asyncio.run(client.close())
 
     def test_tts_request_validation_rejects_tts_specific_invalid_inputs(self) -> None:
         client = create_tts_client(

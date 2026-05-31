@@ -2,6 +2,7 @@
 param(
     [int]$Port = 8769,
     [string]$HostName = "0.0.0.0",
+    [string]$AgentConfig = "",
     [string]$RuntimeDir = ""
 )
 
@@ -17,7 +18,10 @@ if (-not $RuntimeDir) {
 $ConfigDir = Join-Path $ProjectRoot "deploy\local\config"
 $EnvFile = Join-Path $ProjectRoot ".env"
 $AsrConfig = Join-Path $ConfigDir "asr_client.config.json"
-$AgentConfig = Join-Path $ConfigDir "agent_client.config.json"
+$DefaultAgentConfig = Join-Path $ConfigDir "agent_client.config.json"
+if (-not $AgentConfig) {
+    $AgentConfig = $DefaultAgentConfig
+}
 $TtsConfig = Join-Path $ConfigDir "tts_client.config.json"
 $LlmConfig = Join-Path $ConfigDir "llm_client.config.json"
 $PidFile = Join-Path $RuntimeDir "gateway_windows.pid"

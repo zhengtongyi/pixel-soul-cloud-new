@@ -24,7 +24,7 @@ session_start
 - `client_id` 缺失或非法返回 `invalid_session_start`。
 - 媒体配置缺失、结构非法或字段不支持返回 `invalid_media_config`。
 - session active 后直接接收 binary input audio。
-- 云端可在送入 ASR 前对上行 PCM 做 FFmpeg input audio enhancement；当前默认由设备侧 VAD 停止上行 PCM，Cloud 在 500ms audio gap 后触发 ASR final。增强失败时 ASR 必须 bypass 原始 PCM，不能影响 session。
+- 云端可在送入 ASR 前对上行 PCM 做 FFmpeg input audio enhancement；当前默认由设备侧 VAD 停止上行 PCM，Cloud 在 200ms audio gap 后触发 ASR final。增强失败时 ASR 必须 bypass 原始 PCM，不能影响 session。
 - `turn_id` 由 Server 在 `turn_new` 中分配。
 - `output_text` 是顶层 JSON 消息，音频输出是独立 binary PCM。
 - no-final、empty transcript、noise transcript 不创建 turn，不发送 `turn_done`。

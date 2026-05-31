@@ -31,6 +31,44 @@ load_env_defaults
 # shellcheck source=../../deploy/local/bin/common.sh
 source "$ROOT_DIR/deploy/local/bin/common.sh"
 
+resolve_asr_streaming_enabled_from_config() {
+  local config_path="${PIXEL_SOUL_ASR_CONFIG:-$CONFIG_DIR/asr_client.config.json}"
+  [[ -f "$config_path" ]] || return 0
+  "$(python_bin)" - "$config_path" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+try:
+    payload = json.loads(open(path, "r", encoding="utf-8").read())
+except Exception:
+    raise SystemExit(0)
+provider = str(payload.get("default_provider") or "").strip()
+providers = payload.get("providers") or {}
+provider_payload = providers.get(provider) if isinstance(providers, dict) else None
+value = None
+if isinstance(provider_payload, dict) and "streaming_enabled" in provider_payload:
+    value = provider_payload.get("streaming_enabled")
+elif "streaming_enabled" in payload:
+    value = payload.get("streaming_enabled")
+if isinstance(value, bool):
+    print("1" if value else "0")
+elif isinstance(value, str):
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        print("1")
+    elif normalized in {"0", "false", "no", "off"}:
+        print("0")
+PY
+}
+
+ASR_STREAMING_FROM_CONFIG="$(resolve_asr_streaming_enabled_from_config || true)"
+if [[ "$ASR_STREAMING_FROM_CONFIG" == "1" ]]; then
+  ASR_WRAPPER_MODULE="qwen3_asr_streaming_wrapper:app"
+elif [[ "$ASR_STREAMING_FROM_CONFIG" == "0" ]]; then
+  ASR_WRAPPER_MODULE="qwen3_asr_wrapper:app"
+fi
+
 ASR_BIND_HOST="${PIXEL_SOUL_ASR_HOST:-0.0.0.0}"
 ASR_HEALTH_HOST="${PIXEL_SOUL_ASR_HEALTH_HOST:-127.0.0.1}"
 ASR_READY_TIMEOUT_S="${PIXEL_SOUL_ASR_READY_TIMEOUT_S:-${PIXEL_SOUL_LOCAL_READY_TIMEOUT_S:-300}}"

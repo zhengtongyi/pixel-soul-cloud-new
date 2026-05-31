@@ -10,7 +10,7 @@
 |---|---|---|
 | ASR | `asr_client/` | `qwen3_api`、`qwen3_local`。 |
 | Agent | `agent_client/` | `openai_chat`、`mock`。 |
-| TTS | `tts_client/` | `gpt_sovits_api`、`voxcpm2`。 |
+| TTS | `tts_client/` | `gpt_sovits_api`、`voxcpm2`、可选 `cosyvoice_api`。 |
 
 ## 配置入口
 
@@ -22,6 +22,6 @@
 
 ## Provider 保温
 
-Gateway startup 会启动 Agent/TTS client 自身的后台保温任务。`openai_chat` Agent 默认每 10 秒用固定 `agent_session_key=pixel_soul_agent_warmup` 发起一次只回复 `1` 的非流式保温请求；`gpt_sovits_api` TTS 默认每 10 秒用文本 `1` 保温并丢弃音频。保温请求不属于设备协议，不会产生 `turn_new/output_text/binary/turn_done`。
+Gateway startup 会启动 Agent/TTS client 自身的后台保温任务。`openai_chat` Agent 默认每 35 秒用固定 `agent_session_key=pixel_soul_agent_warmup` 发起一次只回复 `1` 的非流式保温请求；`gpt_sovits_api` TTS 默认每 35 秒用文本 `1` 保温并丢弃音频。保温请求不属于设备协议，不会产生 `turn_new/output_text/binary/turn_done`。
 
 详细 provider 支持矩阵、配置加载顺序和部署边界见 [../../docs/providers.md](../../docs/providers.md)。

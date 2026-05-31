@@ -666,7 +666,7 @@ Hermes / OpenAI-compatible backend
 - HTTP/SSE 调用。
 - 响应映射。
 - timing 和 diagnostics。
-- 后台保温：`openai_chat` 每 10 秒 tick 检查一次状态，空闲时用固定 `agent_session_key=pixel_soul_agent_warmup` 发起非流式请求，要求只回复 `1`，并限制 `max_tokens=1`。
+- 后台保温：`openai_chat` 每 35 秒 tick 检查一次状态，空闲时用固定 `agent_session_key=pixel_soul_agent_warmup` 发起非流式请求，要求只回复 `1`，并限制 `max_tokens=1`。
 
 `agent_client` 不负责：
 

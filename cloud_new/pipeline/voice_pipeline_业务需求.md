@@ -8,11 +8,11 @@
 
 - 调用 ASR provider，把设备上行音频转成文本。
 - 调用 Agent streaming provider，消费 `delta / done` 事件。
-- 按完整句标点、`max_sentence_chars` 上限和 Agent done 做句子切分。
+- 按 `min_sentence_chars`、完整句标点、`max_sentence_chars` 上限和 Agent done 做句子切分。
 - 每句 TTS 产出首段有效 PCM 前，通知上层发送一次 `reply_text`。
-- 调用 `TtsClient.synthesize()` 为每个短句生成完整 provider 音频。
+- 调用 `TtsClient.synthesize()` 为每个短句生成完整 provider 音频；后续短句允许提前提交 TTS task 做预取。
 - 对 provider 音频使用 `normalize_tts_audio()` 做 one-shot 归一化。
-- 将每个短句的归一化 PCM 生成下发 chunk；云端不再做 TTS 内部流式分片或 200ms 聚合。
+- 按 `chunk_index` 顺序将每个短句的归一化 PCM 生成下发 chunk；云端不再做 TTS 内部流式分片或 200ms 聚合。
 - 生成 `PipelineAudioChunk` 并交给上层 `send_chunk`。
 
 它不负责：
@@ -214,14 +214,17 @@ DeviceSession
 - `agent_session_key` 只传给 Agent provider，不能进入 `PipelineAudioChunk`，也不能下发设备。
 - `AgentRequest.agent_hint` 会合并业务 hint 和短句输出约束。
 - Agent `delta` 到来后追加到句子 buffer。
-- 完整句标点 `。！？!?；` 触发句子 ready。
+- 完整句标点 `。！？!?；` 在累计文本达到 `min_sentence_chars` 后触发句子 ready。
+- 累计文本不足 `min_sentence_chars` 时，即使命中完整句标点，也继续合并后续文本，避免频繁 TTS 破坏连贯性。
 - 逗号、顿号、冒号、英文分号和小数点不触发 TTS，避免短回复和天气数值被切碎。
 - 未遇到完整句标点但累计达到 `max_sentence_chars` 时，必须强制切分并进入 TTS。
+- 默认目标是每个 TTS 文本尽量落在 `5~25` 字；Agent `done` 产生的尾包允许小于 `5` 字。
 - Agent `done` 时 flush 剩余可播文本。
-- 每句调用 `TtsClient.synthesize()`。
+- 每句调用 `TtsClient.synthesize()`；默认最多预取 `3` 个未下发短句，TTS 并发默认 `1`，避免 8GB 显存环境下并发 OOM。
 - TTS request 使用 `TtsOutputConfig(mode="bytes", preferred_format="raw")`。
 - TTS provider 返回完整短句音频后，通过 `normalize_tts_audio()` 转为设备 PCM。
 - 每句有效 PCM 发送前，先调用一次 `send_reply_text(sentence, kind, chunk_index)`。
+- 后句可以提前合成，但必须按 `chunk_index` 顺序发送，不能乱序播放。
 - 每个短句生成一个 `PipelineAudioChunk` 并调用 `send_chunk`；云端不再按 provider 内部分片或固定时长重切 PCM。
 - 如果 TTS 失败、取消或没有有效 PCM，不发送该句 `reply_text`。
 - 没有任何可合成文本时，抛 `PipelineError(code="agent_empty_reply")`。
@@ -232,8 +235,9 @@ DeviceSession
 当前 Agent 输出约束：
 
 ```text
-请用自然口语短句回答。
-优先一到两句，使用 。！？!?； 断句，每句话尽量不超过20个字符。
+请使用自然、连贯、完整的中文口语回答，避免换行、列表、Markdown、emoji、英文缩写和复杂符号。
+使用 。！？!?； 断句。
+每句话尽可能保持五到二十五个字；如果文本较长，请拆成多句，不要省略必要内容。
 仅使用3500常用汉字、常见口语地名设备字和常见标点。
 数字请改用中文数字表达。
 不要输出表情符号、英文、阿拉伯数字和生僻字。
@@ -284,7 +288,7 @@ DeviceSession
 - `DeviceSession` 调用 `set_cancel_requested(True)`。
 - 下一次 `run_text_turn()` 开始时重置 cancel 标志。
 - `VoicePipeline` 在 Agent stream 事件后、每句 TTS 前、TTS synthesize 完成后、send 前检查取消标志。
-- 已进入 provider 推理的请求不强杀。
+- 取消时会取消尚未下发的 TTS task；已进入 provider 推理的请求不强杀。
 - 取消后抛 `PipelineError(code="turn_cancelled")`。
 
 Timeout 不归 `VoicePipeline` 维护：
@@ -308,6 +312,7 @@ Timeout 不归 `VoicePipeline` 维护：
 - Agent request 携带短句输出约束。
 - 上层 route hint 能合并进 Agent hint。
 - Agent delta 按完整句标点和长度上限切句。
+- TTS task 可以预取，但输出必须保持 `chunk_index` 顺序。
 - Agent done flush。
 - `reply_text` 在该句首段有效 PCM 前发送一次。
 - TTS 使用 `synthesize()`，输出 preferred format 为 `raw`。

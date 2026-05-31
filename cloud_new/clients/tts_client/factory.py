@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Union
 
 from .base import TtsClient
+from .client_cosyvoice_api import CosyVoiceApiTtsClient, CosyVoiceApiTtsConfig, CosyVoiceVoicePreset
 from .client_gpt_sovits_api import (
     GptSovitsApiTtsClient,
     GptSovitsApiTtsConfig,
@@ -13,7 +14,7 @@ from .client_gpt_sovits_api import (
 from .client_voxcpm2 import VoxCpm2TtsClient, VoxCpm2TtsConfig, VoxCpm2VoicePreset
 from .errors import TTS_UNSUPPORTED_PROVIDER, TtsInputError
 
-TtsVoicePreset = Union[GptSovitsVoicePreset, VoxCpm2VoicePreset]
+TtsVoicePreset = Union[GptSovitsVoicePreset, VoxCpm2VoicePreset, CosyVoiceVoicePreset]
 
 
 @dataclass(frozen=True)
@@ -47,11 +48,29 @@ class TtsClientConfig:
     if_sr: bool | None = None
     warmup_interval_s: float | None = None
     warmup_text: str | None = None
+    endpoint_path: str | None = None
+    provider_mode: str | None = None
 
 
 def create_tts_client(config: TtsClientConfig | None = None) -> TtsClient:
     config = config or TtsClientConfig()
     provider = config.provider.strip().lower()
+    if provider in {"cosyvoice_api", "cosyvoice-api", "cosyvoice"}:
+        default_config = CosyVoiceApiTtsConfig()
+        return CosyVoiceApiTtsClient(
+            CosyVoiceApiTtsConfig(
+                base_url=config.url or default_config.base_url,
+                endpoint_path=config.endpoint_path or default_config.endpoint_path,
+                provider_mode=config.provider_mode or default_config.provider_mode,
+                default_voice_id=config.default_voice_id,
+                default_format=config.default_format or default_config.default_format,
+                default_text_language=config.default_text_language or default_config.default_text_language,
+                max_text_chars=config.max_text_chars if config.max_text_chars is not None else default_config.max_text_chars,
+                max_queue_size=config.max_queue_size if config.max_queue_size is not None else default_config.max_queue_size,
+                timeout_s=config.timeout_s if config.timeout_s is not None else default_config.timeout_s,
+                voices={key: value for key, value in config.voices.items() if isinstance(value, CosyVoiceVoicePreset)},
+            )
+        )
     if provider in {"voxcpm2", "voxcpm2_mcp", "modelscope-voxcpm2-demo", "modelscope_voxcpm2_demo"}:
         default_config = VoxCpm2TtsConfig()
         return VoxCpm2TtsClient(

@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -53,7 +54,9 @@ _NOISE_TRANSCRIPT_PUNCTUATION = _TRANSCRIPT_PUNCTUATION | set(" \t\r\n\"'“”�
 _NOISE_FILLER_CHARS = set("嗯啊呃哦喔唔咳哈哼")
 _NOISE_ASCII_TEXTS = {"ah", "uh", "um", "hmm", "hm", "mm", "er", "eh"}
 _SHORT_REPLY_HINT = (
-    "请用自然口语短句回答。优先一到两句，使用 。！？!?； 断句，每句话尽量不超过20个字符。"
+    "请使用自然、连贯、完整的中文口语回答，避免换行、列表、Markdown、emoji、英文缩写和复杂符号。"
+    "使用 。！？!?； 断句。"
+    "每句话尽可能保持五到二十五个字；如果文本较长，请拆成多句，不要省略必要内容。"
     "仅使用3500常用汉字、常见口语地名设备字和常见标点，数字请改用中文数字表达。"
     "不要输出表情符号、英文、阿拉伯数字和生僻字。"
 )
@@ -113,7 +116,10 @@ class VoicePipelineConfig:
     target_sample_rate: int = 16000
     target_channels: int = 1
     target_gain_db: int = 0
-    max_sentence_chars: int = 20
+    min_sentence_chars: int = 5
+    max_sentence_chars: int = 25
+    tts_prefetch_queue_size: int = 3
+    tts_concurrency: int = 1
     warmup_user_text: str = "用户已唤醒，请给一句简短问候。"
 
 
@@ -130,6 +136,13 @@ class PipelineAudioChunk:
     channels: int
     bits_per_sample: int
     duration_ms: int | None = None
+
+
+@dataclass
+class _PendingTtsTask:
+    chunk_index: int
+    text: str
+    task: asyncio.Task[list[PipelineAudioChunk]]
 
 
 ChunkSender = Callable[[PipelineAudioChunk], Awaitable[None]]
@@ -224,6 +237,69 @@ class VoicePipeline:
             )
             sentence_chars: list[str] = []
             emitted_chunks = 0
+            pending_tts: list[_PendingTtsTask] = []
+            tts_semaphore = asyncio.Semaphore(max(1, self._config.tts_concurrency))
+            tts_prefetch_limit = max(1, self._config.tts_prefetch_queue_size)
+
+            async def cancel_pending_tts() -> None:
+                for pending in pending_tts:
+                    if not pending.task.done():
+                        pending.task.cancel()
+                for pending in pending_tts:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await pending.task
+                pending_tts.clear()
+
+            async def send_prepared_chunks(chunks: list[PipelineAudioChunk], *, text: str, chunk_index: int) -> None:
+                reply_text_sent = False
+                for chunk in chunks:
+                    self._raise_if_cancelled()
+                    if send_reply_text is not None and not reply_text_sent:
+                        await send_reply_text(text, kind=kind, chunk_index=chunk_index)
+                        reply_text_sent = True
+                    await send_chunk(chunk)
+                    self._raise_if_cancelled()
+
+            async def drain_next_tts() -> None:
+                pending = pending_tts.pop(0)
+                chunks = await pending.task
+                await send_prepared_chunks(chunks, text=pending.text, chunk_index=pending.chunk_index)
+
+            async def drain_ready_prefix() -> None:
+                while pending_tts and pending_tts[0].task.done():
+                    await drain_next_tts()
+
+            async def schedule_sentence(sentence: str) -> None:
+                nonlocal emitted_chunks
+                self._raise_if_cancelled()
+                emitted_chunks += 1
+                chunk_index = emitted_chunks
+                _LOG.info(
+                    "voice pipeline sentence ready session=%s turn=%s chunk_index=%s elapsed_ms=%s text_len=%s text=%s",
+                    session_id,
+                    turn_id,
+                    chunk_index,
+                    _elapsed_ms(turn_started),
+                    len(sentence),
+                    sentence,
+                )
+                task = asyncio.create_task(
+                    self._synthesize_sentence_to_pcm(
+                        device_id=device_id,
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        trace_id=trace_id,
+                        text=sentence,
+                        kind=kind,
+                        chunk_index=chunk_index,
+                        tts_semaphore=tts_semaphore,
+                    )
+                )
+                pending_tts.append(_PendingTtsTask(chunk_index=chunk_index, text=sentence, task=task))
+                await asyncio.sleep(0)
+                await drain_ready_prefix()
+                if len(pending_tts) >= tts_prefetch_limit:
+                    await drain_next_tts()
 
             # Agent delta 粒度不稳定；句子一旦 ready 就立刻 TTS，不等待 full_text。
             _LOG.info(
@@ -272,31 +348,12 @@ class VoicePipeline:
                     continue
 
                 for sentence in sentences:
-                    self._raise_if_cancelled()
-                    emitted_chunks += 1
-                    _LOG.info(
-                        "voice pipeline sentence ready session=%s turn=%s chunk_index=%s elapsed_ms=%s text_len=%s text=%s",
-                        session_id,
-                        turn_id,
-                        emitted_chunks,
-                        _elapsed_ms(turn_started),
-                        len(sentence),
-                        sentence,
-                    )
-                    await self._stream_sentence_to_pcm(
-                        device_id=device_id,
-                        session_id=session_id,
-                        turn_id=turn_id,
-                        trace_id=trace_id,
-                        text=sentence,
-                        kind=kind,
-                        chunk_index=emitted_chunks,
-                        send_reply_text=send_reply_text,
-                        send_chunk=send_chunk,
-                    )
+                    await schedule_sentence(sentence)
 
             if emitted_chunks == 0:
                 raise PipelineError("agent_empty_reply", "Agent returned empty reply")
+            while pending_tts:
+                await drain_next_tts()
             _LOG.info(
                 "voice pipeline turn done session=%s turn=%s elapsed_ms=%s chunks=%s",
                 session_id,
@@ -305,12 +362,16 @@ class VoicePipeline:
                 emitted_chunks,
             )
         except asyncio.CancelledError:
+            await cancel_pending_tts()
             raise
         except AgentClientError as exc:
+            await cancel_pending_tts()
             raise PipelineError("agent_failed", exc.message) from exc
         except PipelineError:
+            await cancel_pending_tts()
             raise
         except Exception as exc:
+            await cancel_pending_tts()
             raise PipelineError("internal_error", str(exc)) from exc
 
     async def run_wake_turn(
@@ -396,13 +457,27 @@ class VoicePipeline:
         text_len = len("".join(sentence_chars).strip())
         if text_len <= 0:
             return False
-        return latest_char in _SENTENCE_PUNCTUATION or text_len >= self._config.max_sentence_chars
+        max_sentence_chars = max(1, self._config.max_sentence_chars)
+        min_sentence_chars = min(max(1, self._config.min_sentence_chars), max_sentence_chars)
+        if text_len >= max_sentence_chars:
+            return True
+        return latest_char in _SENTENCE_PUNCTUATION and text_len >= min_sentence_chars
 
     def _flush_sentence(self, sentence_chars: list[str]) -> str | None:
         sentence = "".join(sentence_chars).strip()
         sentence_chars.clear()
+        sentence = self._trim_sentence_for_tts(sentence)
         if not sentence or not self._is_speakable_sentence(sentence):
             return None
+        return sentence
+
+    @staticmethod
+    def _trim_sentence_for_tts(sentence: str) -> str:
+        sentence = sentence.strip()
+        while sentence and not (
+            sentence[-1].isalnum() or "\u4e00" <= sentence[-1] <= "\u9fff" or sentence[-1] in _SENTENCE_PUNCTUATION
+        ):
+            sentence = sentence[:-1].strip()
         return sentence
 
     @staticmethod
@@ -423,7 +498,7 @@ class VoicePipeline:
         if self._cancel_requested:
             raise PipelineError("turn_cancelled", "Voice pipeline turn was cancelled")
 
-    async def _stream_sentence_to_pcm(
+    async def _synthesize_sentence_to_pcm(
         self,
         *,
         device_id: str,
@@ -433,91 +508,95 @@ class VoicePipeline:
         text: str,
         kind: str,
         chunk_index: int,
-        send_reply_text: ReplyTextSender | None,
-        send_chunk: ChunkSender,
-    ) -> None:
+        tts_semaphore: asyncio.Semaphore,
+    ) -> list[PipelineAudioChunk]:
         # 阶段 1：请求 provider 生成该短句的完整音频，TTS client 不知道设备 PCM 协议。
-        tts_started = time.monotonic()
-        _LOG.info(
-            "voice pipeline tts synthesize start session=%s turn=%s chunk_index=%s text_len=%s text=%s",
-            session_id,
-            turn_id,
-            chunk_index,
-            len(text),
-            text,
-        )
-        pcm_chunks = 0
-        pcm_bytes = 0
-        reply_text_sent = False
+        async with tts_semaphore:
+            self._raise_if_cancelled()
+            tts_started = time.monotonic()
+            _LOG.info(
+                "voice pipeline tts synthesize start session=%s turn=%s chunk_index=%s text_len=%s text=%s",
+                session_id,
+                turn_id,
+                chunk_index,
+                len(text),
+                text,
+            )
+            tts_request = self._build_tts_request(
+                text=text,
+                device_id=device_id,
+                session_id=session_id,
+                turn_id=turn_id,
+                trace_id=trace_id,
+            )
+            try:
+                result = await self._tts_client.synthesize(tts_request)
+            except TtsError as exc:
+                code = TTS_PROVIDER_BUSY if exc.code == TTS_PROVIDER_BUSY else "tts_failed"
+                raise PipelineError(code, exc.message) from exc
 
-        async def send_normalized_pcm(normalized: NormalizedAudio) -> None:
-            nonlocal pcm_chunks, pcm_bytes, reply_text_sent
-            data = normalized.bytes_data
-            pcm_chunks += 1
-            pcm_bytes += len(data)
-            if send_reply_text is not None and not reply_text_sent:
-                await send_reply_text(text, kind=kind, chunk_index=chunk_index)
-                reply_text_sent = True
-            await send_chunk(
-                PipelineAudioChunk(
-                    kind=kind,
-                    text=text,
-                    chunk_index=chunk_index,
-                    pcm_bytes=data,
-                    audio_format=normalized.format,
+            try:
+                normalized = normalize_tts_audio(
+                    result.audio,
+                    target_format=self._config.target_audio_format,
+                    target_sample_rate=self._config.target_sample_rate,
+                    target_channels=self._config.target_channels,
+                    gain_db=self._config.target_gain_db,
+                )
+            except TtsError as exc:
+                raise PipelineError("audio_normalize_failed", exc.message) from exc
+            except Exception as exc:
+                raise PipelineError("audio_normalize_failed", str(exc)) from exc
+
+            self._raise_if_cancelled()
+            chunks = self._build_pipeline_chunks_from_normalized(
+                normalized,
+                text=text,
+                kind=kind,
+                chunk_index=chunk_index,
+            )
+            if not chunks:
+                raise PipelineError("audio_normalize_failed", "TTS synthesize produced empty PCM audio")
+            _LOG.info(
+                "voice pipeline tts synthesize done session=%s turn=%s chunk_index=%s elapsed_ms=%s pcm_chunks=%s pcm_len=%s",
+                session_id,
+                turn_id,
+                chunk_index,
+                _elapsed_ms(tts_started),
+                len(chunks),
+                sum(len(chunk.pcm_bytes) for chunk in chunks),
+            )
+            return chunks
+
+    @staticmethod
+    def _build_pipeline_chunks_from_normalized(
+        normalized: NormalizedAudio,
+        *,
+        text: str,
+        kind: str,
+        chunk_index: int,
+    ) -> list[PipelineAudioChunk]:
+        data = normalized.bytes_data
+        if not data:
+            return []
+        return [
+            PipelineAudioChunk(
+                kind=kind,
+                text=text,
+                chunk_index=chunk_index,
+                pcm_bytes=data,
+                audio_format=normalized.format,
+                sample_rate=normalized.sample_rate,
+                channels=normalized.channels,
+                bits_per_sample=normalized.bit_depth,
+                duration_ms=_pcm_duration_ms(
+                    bytes_len=len(data),
                     sample_rate=normalized.sample_rate,
                     channels=normalized.channels,
                     bits_per_sample=normalized.bit_depth,
-                    duration_ms=_pcm_duration_ms(
-                        bytes_len=len(data),
-                        sample_rate=normalized.sample_rate,
-                        channels=normalized.channels,
-                        bits_per_sample=normalized.bit_depth,
-                    ),
-                )
+                ),
             )
-
-        tts_request = self._build_tts_request(
-            text=text,
-            device_id=device_id,
-            session_id=session_id,
-            turn_id=turn_id,
-            trace_id=trace_id,
-        )
-        try:
-            result = await self._tts_client.synthesize(tts_request)
-        except TtsError as exc:
-            code = TTS_PROVIDER_BUSY if exc.code == TTS_PROVIDER_BUSY else "tts_failed"
-            raise PipelineError(code, exc.message) from exc
-
-        try:
-            normalized = normalize_tts_audio(
-                result.audio,
-                target_format=self._config.target_audio_format,
-                target_sample_rate=self._config.target_sample_rate,
-                target_channels=self._config.target_channels,
-                gain_db=self._config.target_gain_db,
-            )
-        except TtsError as exc:
-            raise PipelineError("audio_normalize_failed", exc.message) from exc
-        except Exception as exc:
-            raise PipelineError("audio_normalize_failed", str(exc)) from exc
-
-        self._raise_if_cancelled()
-        if normalized.bytes_data:
-            await send_normalized_pcm(normalized)
-
-        if pcm_chunks == 0:
-            raise PipelineError("audio_normalize_failed", "TTS synthesize produced empty PCM audio")
-        _LOG.info(
-            "voice pipeline tts synthesize done session=%s turn=%s chunk_index=%s elapsed_ms=%s pcm_chunks=%s pcm_len=%s",
-            session_id,
-            turn_id,
-            chunk_index,
-            _elapsed_ms(tts_started),
-            pcm_chunks,
-            pcm_bytes,
-        )
+        ]
 
     def _build_tts_request(
         self,

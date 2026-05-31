@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .client_cosyvoice_api import CosyVoiceVoicePreset
 from .client_gpt_sovits_api import GptSovitsVoicePreset
 from .client_voxcpm2 import VoxCpm2VoicePreset
 from .errors import TTS_INVALID_CONFIG, TtsInputError
@@ -61,6 +62,8 @@ def load_tts_client_config(path: str | Path | None = None) -> TtsClientConfig:
         if_sr=_optional_bool(provider_payload.get("if_sr")),
         warmup_interval_s=_optional_float(provider_payload.get("warmup_interval_s")),
         warmup_text=_optional_str(provider_payload.get("warmup_text")),
+        endpoint_path=_optional_str(provider_payload.get("endpoint_path")),
+        provider_mode=_optional_str(provider_payload.get("provider_mode")),
     )
 
 def _resolve_config_path(path: str | Path | None) -> Path:
@@ -99,6 +102,8 @@ def _load_voice_presets(provider: str, value: Any, *, base_dir: Path) -> dict[st
         raise TtsInputError(TTS_INVALID_CONFIG, "TTS config voices must be an object", provider="config")
 
     provider_key = provider.strip().lower()
+    if provider_key in {"cosyvoice_api", "cosyvoice-api", "cosyvoice"}:
+        return _load_cosyvoice_voice_presets(value, base_dir=base_dir)
     if provider_key in {"voxcpm2", "voxcpm2_mcp", "modelscope-voxcpm2-demo", "modelscope_voxcpm2_demo"}:
         return _load_voxcpm2_voice_presets(value, base_dir=base_dir)
     if provider_key in {"gpt_sovits_api", "gpt-sovits-api", "gpt_sovits", "gpt-sovits"}:
@@ -124,6 +129,29 @@ def _load_voxcpm2_voice_presets(value: dict[str, Any], *, base_dir: Path) -> dic
             reference_wav_path=reference_wav_path,
             reference_wav_url=_optional_str(payload.get("reference_wav_url")),
             prompt_text=prompt_text,
+        )
+    return voices
+
+
+def _load_cosyvoice_voice_presets(value: dict[str, Any], *, base_dir: Path) -> dict[str, TtsVoicePreset]:
+    voices: dict[str, TtsVoicePreset] = {}
+    for voice_id, payload in value.items():
+        if not isinstance(payload, dict):
+            raise TtsInputError(TTS_INVALID_CONFIG, f"TTS voice config must be an object: {voice_id}", provider="config")
+        prompt_text = _optional_str(payload.get("prompt_text"))
+        prompt_text_path = _optional_str(payload.get("prompt_text_path"))
+        if prompt_text is None and prompt_text_path is not None:
+            prompt_text = _resolve_path(prompt_text_path, base_dir=base_dir).read_text(encoding="utf-8").strip()
+        prompt_audio_path = _optional_str(payload.get("prompt_audio_path"))
+        if prompt_audio_path is not None:
+            prompt_audio_path = str(_resolve_path(prompt_audio_path, base_dir=base_dir).resolve())
+        voice_key = str(voice_id)
+        voices[voice_key] = CosyVoiceVoicePreset(
+            voice_id=voice_key,
+            prompt_audio_path=prompt_audio_path,
+            prompt_audio_url=_optional_str(payload.get("prompt_audio_url")),
+            prompt_text=prompt_text,
+            speaker=_optional_str(payload.get("speaker")),
         )
     return voices
 

@@ -192,6 +192,7 @@ async def case_single_turn(args: argparse.Namespace, case_dir: Path, case_name: 
             recv_timeout_s=args.recv_timeout_s,
             output_sample_rate=args.output_sample_rate,
             wake_start=True,
+            cold_start_warmup=False,
             realtime=args.realtime,
         )
     )

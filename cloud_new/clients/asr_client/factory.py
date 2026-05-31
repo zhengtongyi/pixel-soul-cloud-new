@@ -21,6 +21,7 @@ class AsrClientConfig:
     max_new_tokens: int | None = None
     max_queue_size: int | None = None
     timeout_s: float | None = None
+    streaming_enabled: bool | None = None
 
 
 def create_asr_client(config: AsrClientConfig | None = None) -> AsrClient:

@@ -40,7 +40,7 @@ class AgentClientTests(unittest.TestCase):
         self.assertIs(config.streaming, True)
         self.assertEqual(config.hermes_profile, "deepseek-v4-flash")
         self.assertEqual(config.hermes_port, 8645)
-        self.assertEqual(config.warmup_interval_s, 10.0)
+        self.assertEqual(config.warmup_interval_s, 35.0)
         self.assertEqual(config.warmup_timeout_s, 15.0)
         self.assertEqual(config.warmup_agent_session_key, "pixel_soul_agent_warmup")
         self.assertIn("只回复数字 1", config.warmup_text or "")
@@ -364,6 +364,36 @@ class AgentClientTests(unittest.TestCase):
                     await client.close()
 
         self.assertEqual(asyncio.run(run_case()), 1)
+
+    def test_openai_chat_real_request_waits_for_in_flight_warmup(self) -> None:
+        async def run_case() -> tuple[int, list[dict[str, Any]]]:
+            with _OpenAIChatMockServer(response_delay_s=0.2, json_payload={"choices": [{"message": {"content": "1"}}]}) as server:
+                client = create_agent_client(
+                    AgentClientConfig(
+                        provider="openai_chat",
+                        url=server.base_url,
+                        model="deepseek-v4-flash",
+                        timeout_s=5,
+                        warmup_interval_s=0.02,
+                        warmup_timeout_s=1,
+                    )
+                )
+                try:
+                    client.start_background_tasks()
+                    await _wait_for_payload_count(server, 1)
+                    task = asyncio.create_task(client.run(AgentRequest(user_text="real request", metadata=_metadata())))
+                    await asyncio.sleep(0.05)
+                    payload_count_while_warmup_busy = len(server.payloads)
+                    await task
+                    return payload_count_while_warmup_busy, list(server.payloads)
+                finally:
+                    await client.close()
+
+        payload_count_while_warmup_busy, payloads = asyncio.run(run_case())
+
+        self.assertEqual(payload_count_while_warmup_busy, 1)
+        self.assertEqual(payloads[0]["messages"][0]["content"], "只回复数字 1，不要解释，不要添加标点。")
+        self.assertEqual(payloads[1]["messages"][0]["content"], "real request")
 
     def test_openai_chat_streaming_can_be_disabled(self) -> None:
         client = create_agent_client(

@@ -174,10 +174,9 @@ def _client_startup_hooks(*clients: object) -> list[StartupHook]:
 
 
 def _create_streaming_asr_factory_from_config_file(path: str | Path | None) -> StreamingAsrSessionFactory | None:
-    if not _env_enabled("PIXEL_SOUL_ASR_STREAMING"):
-        return None
-
     config = load_asr_client_config(path)
+    if not _asr_streaming_enabled(config):
+        return None
     if not _is_qwen3_api_provider(config):
         raise PipelineError("asr_failed", f"streaming ASR requires qwen3_api provider, got {config.provider}")
 
@@ -199,6 +198,12 @@ def _create_streaming_asr_factory_from_config_file(path: str | Path | None) -> S
 
 def _env_enabled(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _asr_streaming_enabled(config: AsrClientConfig) -> bool:
+    if config.streaming_enabled is not None:
+        return config.streaming_enabled
+    return _env_enabled("PIXEL_SOUL_ASR_STREAMING")
 
 
 def _is_qwen3_api_provider(config: AsrClientConfig) -> bool:

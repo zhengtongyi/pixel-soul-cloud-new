@@ -1474,7 +1474,7 @@ class AiSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
         await close_session(session, running)
 
     def test_default_timeouts(self) -> None:
-        self.assertEqual(_DEFAULT_INPUT_AUDIO_GAP_FINAL_TIMEOUT_S, 0.5)
+        self.assertEqual(_DEFAULT_INPUT_AUDIO_GAP_FINAL_TIMEOUT_S, 0.2)
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(_idle_timeout_from_env(), 45.0)
 

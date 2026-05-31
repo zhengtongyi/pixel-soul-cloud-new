@@ -41,6 +41,7 @@ def load_asr_client_config(path: str | Path | None = None) -> AsrClientConfig:
         max_new_tokens=_optional_int(provider_payload.get("max_new_tokens")),
         max_queue_size=_optional_int(provider_payload.get("max_queue_size")),
         timeout_s=_optional_float(provider_payload.get("timeout_s")),
+        streaming_enabled=_optional_bool(provider_payload.get("streaming_enabled", payload.get("streaming_enabled"))),
     )
 
 
@@ -106,3 +107,19 @@ def _optional_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError) as exc:
         raise AsrInputError(ASR_INVALID_CONFIG, f"ASR config float field is invalid: {value}", provider="config") from exc
+
+
+def _optional_bool(value: Any) -> bool | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in {0, 1}:
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off"}:
+            return False
+    raise AsrInputError(ASR_INVALID_CONFIG, f"ASR config boolean field is invalid: {value}", provider="config")

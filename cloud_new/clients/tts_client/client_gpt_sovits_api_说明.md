@@ -207,7 +207,7 @@ TtsResult
 
 - `warmup_interval_s`
   - GPT-SoVITS 空闲保温间隔，单位秒。
-  - 默认 10 秒；设置为 0 时关闭保温。
+  - 默认 35 秒；设置为 0 时关闭保温。
 - `warmup_text`
   - GPT-SoVITS 保温文本。
   - 默认 `1`，可通过配置覆盖。
@@ -251,7 +251,7 @@ TtsResult
 5. 初始化 `_warmup_task = None`。
 6. 初始化 `_closing = False`。
 7. 初始化 `_request_lock = asyncio.Lock()`。
-8. 初始化 `_request_in_progress = False` 和 `_activity_seen_since_last_tick = False`，用于每 10 秒 tick 的保温状态判断。
+8. 初始化 `_request_in_progress = False` 和 `_activity_seen_since_last_tick = False`，用于周期性 tick 的保温状态判断。
 
 关键点：GPT-SoVITS client 初始化时不会加载本地模型，也不会立即访问 HTTP 服务；它只校验本地配置结构。
 

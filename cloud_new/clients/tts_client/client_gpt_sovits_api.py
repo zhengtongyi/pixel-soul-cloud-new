@@ -52,13 +52,13 @@ class GptSovitsApiTtsConfig:
     temperature: float = 1.0
     speed: float = 1.0
     cut_punc: str = ""
-    sample_steps: int = 32
+    sample_steps: int = 16
     if_sr: bool = False
     default_format: str = "wav"
     max_text_chars: int | None = 200
     max_queue_size: int = 1
     timeout_s: float = 240.0
-    warmup_interval_s: float = 10.0
+    warmup_interval_s: float = 35.0
     warmup_text: str = _WARMUP_TEXT
     voices: dict[str, GptSovitsVoicePreset] = field(default_factory=dict)
 

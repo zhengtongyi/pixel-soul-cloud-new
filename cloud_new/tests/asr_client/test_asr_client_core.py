@@ -432,6 +432,28 @@ class AsrClientConfigTests(unittest.TestCase):
     def test_load_asr_client_config_example(self) -> None:
         config = load_asr_client_config()
         self.assertEqual(config.provider, "qwen3_api")
+        self.assertFalse(config.streaming_enabled)
+
+    def test_load_asr_client_config_reads_streaming_enabled(self) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as file_obj:
+            json.dump(
+                {
+                    "default_provider": "qwen3_api",
+                    "providers": {
+                        "qwen3_api": {
+                            "url": "http://127.0.0.1:8001",
+                            "streaming_enabled": True,
+                        }
+                    },
+                },
+                file_obj,
+            )
+            path = Path(file_obj.name)
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+
+        config = load_asr_client_config(path)
+
+        self.assertTrue(config.streaming_enabled)
 
 
 class Qwen3ApiAsrClientTests(unittest.IsolatedAsyncioTestCase):

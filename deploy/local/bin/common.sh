@@ -4,6 +4,31 @@ set -euo pipefail
 LOCAL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT_DIR="$(cd "$LOCAL_DIR/../.." && pwd)"
 
+load_env_defaults() {
+  local env_file="$ROOT_DIR/.env"
+  local line key value
+  [[ -f "$env_file" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ -z "$line" || "${line:0:1}" == "#" || "$line" != *"="* ]] && continue
+    key="${line%%=*}"
+    value="${line#*=}"
+    key="${key%"${key##*[![:space:]]}"}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    [[ -z "$key" || -n "${!key-}" ]] && continue
+    if [[ "$value" == \"*\" && "$value" == *\" ]]; then
+      value="${value:1:${#value}-2}"
+    elif [[ "$value" == \'*\' && "$value" == *\' ]]; then
+      value="${value:1:${#value}-2}"
+    fi
+    export "$key=$value"
+  done < "$env_file"
+}
+
+load_env_defaults
+
 AI_HOME="${PIXEL_SOUL_AI_HOME:-/root/ai/servers}"
 ASR_PORT="${PIXEL_SOUL_ASR_PORT:-8001}"
 TTS_PORT="${PIXEL_SOUL_TTS_PORT:-9880}"
