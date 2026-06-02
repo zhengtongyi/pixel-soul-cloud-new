@@ -29,7 +29,7 @@
 | 媒体配置缺失、结构非法或字段不支持 | `invalid_media_config` |
 | active 后旧消息 | `unsupported_message_type` + `session_close(protocol_error)` |
 | 45 秒未成功进入 Agent/voice job | `session_close(input_audio_idle_timeout)`，正常收口 |
-| 上行 PCM 断流 100ms | 手动调用 ASR `finish(input_audio_gap_timeout)`，不直接关闭 session |
+| 上行 PCM 断流 300ms | 手动调用 ASR `finish(input_audio_gap_timeout)`，不直接关闭 session |
 | `turn_terminate` 缺少必填字段或 `reason` 非法 | `error(code="invalid_turn_terminate", scope="session")`，保持 session active |
 | Server 忙 | `error(code="server_busy", retryable=true, scope="session")`，不默认关闭 session |
 

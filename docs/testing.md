@@ -21,7 +21,7 @@ python -m unittest discover -s cloud_new/tests/audio
 - `invalid_session_start`、`invalid_media_config`、pre-session `session_close(protocol_error)`。
 - `wake_start` 无 ACK；`cold_start_warmup=true` 会触发 `wake_greeting` turn，缺省或 `false` 不创建 turn，`server_busy` 不关闭 session。
 - binary input audio 触发 `turn_new -> output_text -> binary -> turn_done`。
-- input audio enhancer 在 hard-mute 之外处理上行 PCM；ASR 使用增强后的 PCM；默认不启用 Cloud endpoint detector/VAD，设备侧 VAD 停止上行后由 100ms gap final 收尾。
+- input audio enhancer 在 hard-mute 之外处理上行 PCM；ASR 使用增强后的 PCM；默认不启用 Cloud endpoint detector/VAD，设备侧 VAD 停止上行后由 300ms gap final 收尾。
 - no-final、empty transcript、noise transcript 不发送 `turn_new/turn_done`。
 - output 首次下发后 1.5 秒内上行 PCM 不进入 ASR；1.5 秒后短文本、短语气词和 LCS overlap 回声会被忽略。
 - output/voice active 期间暂停 45 秒 session idle timer；`turn_done` 后会清理播放期 input stream，下一轮输入重新计时。
@@ -31,7 +31,7 @@ python -m unittest discover -s cloud_new/tests/audio
 - 新 turn 替换旧 output context。
 - active 后旧协议消息触发 `unsupported_message_type + session_close(protocol_error)`。
 - post-session timeout/client request/protocol error 的 `session_close` 带 `session_id`。
-- 默认 session idle timeout 为 45 秒，对外统一为 `input_audio_idle_timeout`；上行 PCM 断流 100ms 只触发 ASR final。
+- 默认 session idle timeout 为 45 秒，对外统一为 `input_audio_idle_timeout`；上行 PCM 断流 300ms 只触发 ASR final。
 
 ## Real Smoke
 

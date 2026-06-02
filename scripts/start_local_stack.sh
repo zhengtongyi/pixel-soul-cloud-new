@@ -119,6 +119,7 @@ if [[ ! -x "$(venv_python "$GATEWAY_VENV")" || ! -x "$(venv_python "$ASR_VENV")"
   exit 1
 fi
 
+PIXEL_SOUL_ASR_PORT="$ASR_PORT" bash "$ROOT_DIR/cloud_new/scripts/stop_funasr_api.sh"
 PIXEL_SOUL_ASR_PORT="$ASR_PORT" bash "$ROOT_DIR/cloud_new/scripts/start_qwen3_asr_api.sh"
 
 start_tts_if_needed

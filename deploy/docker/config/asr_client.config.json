@@ -4,8 +4,17 @@
     "qwen3_api": {
       "enabled": true,
       "url": "http://host.docker.internal:8001",
-      "model": "Qwen3-ASR-06B",
+      "model": "Qwen3-ASR",
       "language": null,
+      "timeout_s": 120,
+      "max_queue_size": 2,
+      "streaming_enabled": false
+    },
+    "funasr_api": {
+      "enabled": false,
+      "url": "http://host.docker.internal:8001",
+      "model": "fun-asr-nano",
+      "language": "zh",
       "timeout_s": 120,
       "max_queue_size": 2,
       "streaming_enabled": false

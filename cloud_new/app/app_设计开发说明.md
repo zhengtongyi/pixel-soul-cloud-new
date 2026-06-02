@@ -37,7 +37,7 @@
 5. JSON 只处理 `wake_start`、`turn_terminate` 和 `session_close`；`wake_start(cold_start_warmup=true)` 会在 voice worker 空闲时入队 `wake_greeting` turn。
 6. output hard-mute 窗口内的 binary frame 直接丢弃。
 7. 其他 binary frame 经 input audio enhancer 后进入 streaming ASR session；当前默认不启用 Cloud endpoint detector。
-8. 设备侧 VAD 在一句话结束时停止上行 PCM；Cloud 在 100ms 无新 PCM 后调用 ASR `finish(input_audio_gap_timeout)`。
+8. 设备侧 VAD 在一句话结束时停止上行 PCM；Cloud 在 300ms 无新 PCM 后调用 ASR `finish(input_audio_gap_timeout)`。
 
 active 后收到其他 JSON type 时，返回 `unsupported_message_type`，随后 `session_close(reason="protocol_error", session_id=...)` 并关闭连接。
 
@@ -82,7 +82,7 @@ active 后收到其他 JSON type 时，返回 `unsupported_message_type`，随�
 | 内部条件 | 对外 reason | 默认 |
 |---|---|---|
 | 45 秒未成功进入 Agent/voice job | `input_audio_idle_timeout` | 45 秒 |
-| 上行 PCM 断流 | ASR `finish(input_audio_gap_timeout)` | 100ms |
+| 上行 PCM 断流 | ASR `finish(input_audio_gap_timeout)` | 300ms |
 | protocol error | `protocol_error` | 不适用 |
 
 BOOT 后长期没有 WakeNet 导致 `input_audio_idle_timeout` 是正常收口。

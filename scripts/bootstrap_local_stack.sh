@@ -71,10 +71,11 @@ write_configs() {
     "qwen3_api": {
       "enabled": true,
       "url": "http://127.0.0.1:${ASR_PORT}",
-      "model": "Qwen3-ASR-0.6B",
+      "model": "Qwen3-ASR",
       "language": null,
       "timeout_s": 120,
-      "max_queue_size": 2
+      "max_queue_size": 2,
+      "streaming_enabled": false
     }
   }
 }

@@ -21,7 +21,7 @@ session active 后，binary input audio 按协商的 input config 解释；下�
 
 ## Input Audio Enhancer
 
-生产工厂默认在 `binary PCM receive -> ASR` 之间启用输入音频增强。当前实现使用一个持久 FFmpeg 子进程处理 `pcm_s16le / mono / 16-bit` 流式 PCM，不按 chunk 重启 FFmpeg；Cloud 默认不再启用 server-side VAD，设备侧 VAD 停止上行 PCM 后，由 100ms audio gap 触发 ASR final。
+生产工厂默认在 `binary PCM receive -> ASR` 之间启用输入音频增强。当前实现使用一个持久 FFmpeg 子进程处理 `pcm_s16le / mono / 16-bit` 流式 PCM，不按 chunk 重启 FFmpeg；Cloud 默认不再启用 server-side VAD，设备侧 VAD 停止上行 PCM 后，由 300ms audio gap 触发 ASR final。
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
@@ -37,7 +37,7 @@ session active 后，binary input audio 按协商的 input config 解释；下�
 | 配置 | 默认 | 对外 reason |
 |---|---|---|
 | `CLOUD_NEW_IDLE_TIMEOUT_S` | `45.0` | 统一 session idle timeout，对外 reason 为 `input_audio_idle_timeout` |
-| DeviceSession input audio gap final timeout | `0.1` | 上行 PCM 断流后触发 ASR `finish(reason="input_audio_gap_timeout")`，不直接关闭 session |
+| DeviceSession input audio gap final timeout | `0.3` | 上行 PCM 断流后触发 ASR `finish(reason="input_audio_gap_timeout")`，不直接关闭 session |
 | DeviceSession output hard-mute window | `1.5` | output 首次下发后的上行 PCM 丢弃窗口，不对外发送 reason |
 
 `CLOUD_NEW_IDLE_TIMEOUT_S=0/none/off/false` 可关闭 input idle timeout。
@@ -64,14 +64,15 @@ session active 后，binary input audio 按协商的 input config 解释；下�
   "providers": {
     "qwen3_api": {
       "url": "http://127.0.0.1:8001",
-      "model": "Qwen3-ASR-0.6B",
+      "model": "Qwen3-ASR",
+      "language": null,
       "streaming_enabled": false
     }
   }
 }
 ```
 
-`false` 使用非流式 `qwen3_asr_wrapper:app`，Cloud 会缓存设备上行 PCM，并在 100ms 上行断流后一次性调用 ASR。`true` 使用 `qwen3_asr_streaming_wrapper:app`，Cloud 会为每个 input stream 创建 provider streaming session。当前本地联调默认建议 `false`，避免 Qwen3 streaming vLLM 常驻显存挤压 GPT-SoVITS TTS。
+`false` 使用非流式 Qwen3 ASR `/v1/audio/transcriptions`，Cloud 会缓存设备上行 PCM，并在 300ms 上行断流后一次性调用 ASR。`true` 仍只用于 Qwen3 streaming 回退实验：Cloud 会为每个 input stream 创建 provider streaming session。当前本地联调默认建议 `false`，避免 streaming ASR 常驻显存挤压 GPT-SoVITS TTS。
 
 未配置 `streaming_enabled` 时，仍兼容旧环境变量 `PIXEL_SOUL_ASR_STREAMING=1`。
 
@@ -109,7 +110,7 @@ Agent 与 GPT-SoVITS TTS client 都支持后台保温。Gateway 启动时会收�
 | `PIXEL_SOUL_VAD_RMS_THRESHOLD` | `80` | RMS fallback 阈值；仅显式启用 `rms` 时生效 |
 | `PIXEL_SOUL_VAD_THRESHOLD` | `0.20` | Silero ONNX 语音概率阈值；仅显式启用 `silero` 时生效 |
 
-默认 `off` 时 Cloud 不主动用 VAD/RMS 切分语音，只在收到过 PCM 后检测 100ms 无新 PCM 并调用 ASR `finish(input_audio_gap_timeout)`。显式启用 endpoint detector 时，它也只判断音频边界，不判断唤醒词、业务意图或停止命令。
+默认 `off` 时 Cloud 不主动用 VAD/RMS 切分语音，只在收到过 PCM 后检测 300ms 无新 PCM 并调用 ASR `finish(input_audio_gap_timeout)`。显式启用 endpoint detector 时，它也只判断音频边界，不判断唤醒词、业务意图或停止命令。
 ## Local `.env`
 
 本地 Windows gateway 和 WSL provider 启动脚本会读取仓库根目录 `.env` 作为默认环境变量来源；已存在的进程环境变量优先级更高，脚本参数仍可覆盖对应启动参数。
@@ -120,7 +121,7 @@ Agent 与 GPT-SoVITS TTS client 都支持后台保温。Gateway 启动时会收�
 |---|---|---|
 | `CLOUD_NEW_PORT` | `8769` | Windows gateway WebSocket 端口 |
 | `PIXEL_SOUL_ASR_STREAMING` | 空 | 旧兼容开关；优先使用 `asr_client.config.json` 的 `streaming_enabled` |
-| `PIXEL_SOUL_VAD_PROVIDER` | `off` | 默认使用设备侧 VAD；Cloud 只靠 100ms 上行断流触发 ASR final |
+| `PIXEL_SOUL_VAD_PROVIDER` | `off` | 默认使用设备侧 VAD；Cloud 只靠 300ms 上行断流触发 ASR final |
 | `PIXEL_SOUL_VAD_MODEL_PATH` | `models/silero-vad-onnx/silero_vad.onnx` | 本地模型文件，相对仓库根目录 |
 | `PIXEL_SOUL_VAD_THRESHOLD` | `0.20` | Silero 语音概率阈值；仅显式启用 `silero` 时使用 |
 | `PIXEL_SOUL_VAD_MIN_SPEECH_MS` | `100` | 最短有效语音时长；仅显式启用 Cloud endpoint detector 时使用 |

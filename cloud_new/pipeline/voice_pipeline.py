@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from cloud_new.audio import NormalizedAudio, normalize_tts_audio
 from cloud_new.clients.agent_client import AgentClient, AgentClientError, AgentRequest, AgentRequestMetadata
-from cloud_new.clients.asr_client import ASR_PROVIDER_BUSY, AsrAudioMetadata, AsrClient, AsrError, AsrRequest
+from cloud_new.clients.asr_client import ASR_INPUT_EMPTY, ASR_PROVIDER_BUSY, AsrAudioMetadata, AsrClient, AsrError, AsrRequest
 from cloud_new.clients.tts_client import (
     TTS_PROVIDER_BUSY,
     TtsClient,
@@ -196,6 +196,8 @@ class VoicePipeline:
         except asyncio.CancelledError:
             raise
         except AsrError as exc:
+            if exc.code == ASR_INPUT_EMPTY:
+                raise PipelineError("audio_empty_transcript", exc.message) from exc
             code = ASR_PROVIDER_BUSY if exc.code == ASR_PROVIDER_BUSY else "asr_failed"
             raise PipelineError(code, exc.message) from exc
         except Exception as exc:

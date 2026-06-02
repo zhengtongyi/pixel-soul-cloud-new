@@ -24,9 +24,13 @@ class PiAgentDefaultStackConfigTests(unittest.TestCase):
         script = (ROOT / "cloud_new" / "scripts" / "manage_cloud_stack_windows.ps1").read_text(encoding="utf-8")
 
         self.assertIn("[switch]$StartHermes", script)
+        self.assertNotIn("[switch]$StartPiAgent", script)
         self.assertIn("if ($StartHermes -and -not $SkipHermes)", script)
         self.assertIn("if (-not $SkipPiAgent)", script)
         self.assertNotIn("$StartPiAgent -and -not $SkipPiAgent", script)
+        self.assertIn('Invoke-WslServiceScript "start_qwen3_asr_api.sh"', script)
+        self.assertIn('Invoke-WslServiceScript "stop_funasr_api.sh"', script)
+        self.assertIn('Invoke-WslServiceScript "stop_qwen3_asr_api.sh"', script)
 
 if __name__ == "__main__":
     unittest.main()

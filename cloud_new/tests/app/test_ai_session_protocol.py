@@ -615,7 +615,7 @@ class AiSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(payload.get("type") == "session_close" for payload in transport.json))
         await close_session(session, running)
 
-    async def test_default_input_audio_gap_timeout_finishes_after_one_hundred_ms(self) -> None:
+    async def test_default_input_audio_gap_timeout_finishes_after_three_hundred_ms(self) -> None:
         transport = FakeTransport()
         stream_session = FakeStreamingAsrSession(finish_events=[])
         session = DeviceSession(
@@ -631,9 +631,9 @@ class AiSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
 
         transport.push_binary(b"\x01\x00")
         await wait_until(lambda: stream_session.audio == [b"\x01\x00"])
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.2)
         self.assertEqual(stream_session.finish_reasons, [])
-        await wait_until(lambda: stream_session.finish_reasons == ["input_audio_gap_timeout"], timeout_s=0.1)
+        await wait_until(lambda: stream_session.finish_reasons == ["input_audio_gap_timeout"], timeout_s=0.3)
         await close_session(session, running)
 
     async def test_input_audio_gap_timeout_without_final_keeps_idle_timer_running(self) -> None:
@@ -1876,7 +1876,7 @@ class AiSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
         await close_session(session, running)
 
     def test_default_timeouts(self) -> None:
-        self.assertEqual(_DEFAULT_INPUT_AUDIO_GAP_FINAL_TIMEOUT_S, 0.1)
+        self.assertEqual(_DEFAULT_INPUT_AUDIO_GAP_FINAL_TIMEOUT_S, 0.3)
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(_idle_timeout_from_env(), 45.0)
 

@@ -4,8 +4,8 @@ Cloud 通过 ASR、Agent、TTS provider 完成语音会话，但 provider 协议
 
 ## ASR
 
-- 默认本地 stack 可通过 `deploy/local/qwen3_asr_wrapper.py` 暴露 `/v1/audio/transcriptions` 和 `/health`。
-- `asr_client.config.json` 的当前 provider 可设置 `streaming_enabled`。为 `true` 时，本地 stack 使用 `deploy/local/qwen3_asr_streaming_wrapper.py`，并为 `DeviceSession` 注入 streaming ASR client；为 `false` 时使用非流式 `/v1/audio/transcriptions` wrapper。
+- 默认本地 stack 使用 Qwen3 ASR 非流式 provider，通过 `deploy/local/qwen3_asr_wrapper.py` 暴露 `/v1/audio/transcriptions` 和 `/health`。
+- `asr_client.config.json` 的当前 provider 可设置 `streaming_enabled`。默认 `qwen3_api` 为 `false`，设备侧仍流式上传 PCM，Cloud 在 300ms gap 后一次性调用 `/v1/audio/transcriptions`。为 `true` 时仅用于 Qwen3 streaming 回退实验：本地 stack 使用 `deploy/local/qwen3_asr_streaming_wrapper.py`，并为 `DeviceSession` 注入 streaming ASR client。Fun-ASR 保留为可选实验 provider。
 - 没有配置 `streaming_enabled` 时，仍兼容旧环境变量 `PIXEL_SOUL_ASR_STREAMING=1`。
 - 设备侧始终走 ai-session：`session_start_ack` 后持续上传 binary input audio；是否使用 one-shot 或 streaming ASR 是 Cloud 内部 provider 选择。
 - vLLM streaming ASR 对 GPU/内存要求更高；资源不足或 TTS 延迟变高时保持默认 `streaming_enabled=false`，仍可验证外部 WebSocket 协议和 TTS 下行。

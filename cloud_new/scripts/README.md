@@ -11,7 +11,7 @@ ESP32 WebSocket: ws://<Windows LAN IP>:8769
 默认端口：
 
 ```text
-ASR:            127.0.0.1:8001
+ASR(Qwen3):     127.0.0.1:8001
 Hermes optional: 127.0.0.1:8645
 TTS:            127.0.0.1:9880
 Windows gateway 0.0.0.0:8769
@@ -125,8 +125,8 @@ powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_
 # 指定 Windows gateway 日志目录
 -RuntimeDir D:\Tools\ESP-IDF\projects\worktrees\pixel-soul-cloud-new-asr-streaming\deploy\local\logs
 
-# 指定 Agent 配置，例如临时切到 pi-agent
--AgentConfig D:\path\to\agent_client.pi_agent.config.json
+# 指定 Agent 配置；默认已使用 deploy\local\config\agent_client.config.json 指向 pi-agent
+-AgentConfig D:\path\to\agent_client.custom.config.json
 
 # start 时显式启动 Hermes Agent（默认不启动）
 -StartHermes

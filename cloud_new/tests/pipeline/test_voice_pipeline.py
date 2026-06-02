@@ -14,7 +14,9 @@ from cloud_new.clients.agent_client import (
     AgentTiming,
 )
 from cloud_new.clients.asr_client import (
+    ASR_INPUT_EMPTY,
     ASR_PROVIDER_BUSY,
+    AsrInputError,
     AsrProviderError,
     AsrProviderInfo,
     AsrRequest,
@@ -278,6 +280,18 @@ class VoicePipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "audio_empty_transcript")
         self.assertEqual(agent.stream_requests, [])
         self.assertEqual(tts.requests, [])
+
+    async def test_empty_asr_payload_is_ignored_like_empty_transcript(self) -> None:
+        pipeline = VoicePipeline(
+            asr_client=FakeAsrClient(error=AsrInputError(ASR_INPUT_EMPTY, "ASR audio_bytes is empty")),
+            agent_client=FakeAgentClient(),
+            tts_client=FakeTtsClient(),
+        )
+
+        with self.assertRaises(PipelineError) as ctx:
+            await pipeline.transcribe_audio(audio_input())
+
+        self.assertEqual(ctx.exception.code, "audio_empty_transcript")
 
     async def test_noise_transcript_raises_pipeline_error_without_agent_or_tts(self) -> None:
         cases = ("Ah.", "c", "嗯。", "咳咳")

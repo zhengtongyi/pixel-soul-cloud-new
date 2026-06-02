@@ -140,7 +140,7 @@ WebSocket transport decode error 在 `session_start_ack` 前由 Gateway 作为 p
 
 ### binary input audio
 
-`session_start_ack.accepted=true` 后，Client 发送 binary input audio frame。当前主路径由设备侧 VAD 在一句话结束时停止上行 PCM；Server 根据 `session_start.input_media_config` 解释音频，送入 streaming ASR，并在 100ms 无新 PCM 后调用 ASR `finish(input_audio_gap_timeout)` 取得 final。
+`session_start_ack.accepted=true` 后，Client 发送 binary input audio frame。当前主路径由设备侧 VAD 在一句话结束时停止上行 PCM；Server 根据 `session_start.input_media_config` 解释音频，送入 streaming ASR，并在 300ms 无新 PCM 后调用 ASR `finish(input_audio_gap_timeout)` 取得 final。
 
 ### `turn_terminate`
 

@@ -12,7 +12,7 @@ ESP32-S3 Device
   -> cloud_new.app.device_session.DeviceSession
   -> raw input audio split
       -> input audio enhancer -> streaming ASR session
-      -> 100ms input audio gap -> ASR finish
+      -> 300ms input audio gap -> ASR finish
   -> Pre-Agent Router
   -> cloud_new.pipeline.voice_pipeline.VoicePipeline
   -> Agent client streaming
@@ -34,7 +34,7 @@ ESP32-S3 Device
 | `cloud_new/pipeline/voice_pipeline.py` | 编排 Agent streaming、句级 TTS synthesize 和设备 PCM 输出，不拥有 WebSocket/session 生命周期。 |
 | `cloud_new/pipeline/control_intent_classifier.py` | 对所有非空 ASR final 做四类控制意图分类；默认本地 MiniLM 优先，低置信直接按 `normal` 进入 Agent。 |
 | `cloud_new/audio/input_enhancer.py` | 用持久 FFmpeg 子进程对上行 `pcm_s16le` 做 `speechnorm + alimiter` 增强，可选 `afftdn` FFT 降噪；失败时 bypass。 |
-| `cloud_new/audio/endpoint_detector.py` | 可选服务端端点检测；当前默认 `off`，主路径由设备侧 VAD 停止上行 PCM，Cloud 用 100ms gap 触发 ASR final。 |
+| `cloud_new/audio/endpoint_detector.py` | 可选服务端端点检测；当前默认 `off`，主路径由设备侧 VAD 停止上行 PCM，Cloud 用 300ms gap 触发 ASR final。 |
 | `cloud_new/audio/audio_normalizer.py` | 将 one-shot TTS 输出归一化为设备协商 PCM。 |
 | `cloud_new/audio/streaming_resampler.py` | 历史增量重采样工具；当前主路径使用 `audio_normalizer.py` 做句级 one-shot 归一化。 |
 
@@ -60,7 +60,7 @@ DeviceSession 固定为 ai-session 语义：
 - `turn_terminate(reason="key_click")` 显式终止匹配的 active turn，返回 `turn_terminate_ack`；它不创建新 turn、不发送 `turn_done`、不关闭 session。
 - session active 后 binary frame 直接作为 input audio。
 - hard-mute 窗口之外，上行 PCM 经 input audio enhancer 后送入 streaming ASR；原始字节数仍用于 `bytes_received`。
-- 当前主路径由设备侧 VAD 在一句话结束时停止上行 PCM；Cloud 在 100ms 无新 PCM 后调用 ASR `finish(input_audio_gap_timeout)`。
+- 当前主路径由设备侧 VAD 在一句话结束时停止上行 PCM；Cloud 在 300ms 无新 PCM 后调用 ASR `finish(input_audio_gap_timeout)`。
 - streaming ASR 产生有效 final 文本后，Server 成功建立 voice job 才分配 active output context 并下发 `turn_new`。
 - `VoicePipeline` 的可展示文本映射为顶层 `output_text`，PCM 以独立 binary frame 下发。
 - 当前实现会在 output 首次下发后 1.5 秒内丢弃上行 PCM，1.5 秒后再用短文本、短语气词和 LCS overlap guard 过滤疑似 TTS 回声/干扰。
@@ -93,7 +93,7 @@ check session_id
 | 条件 | 对外收口 |
 |---|---|
 | session active 后 45 秒未成功进入 Agent/voice job | `session_close(reason="input_audio_idle_timeout", session_id=...)`，默认 45 秒 |
-| 上行 PCM 断流 100ms | 调用 ASR `finish(reason="input_audio_gap_timeout")` 触发 final；不直接关闭 session |
+| 上行 PCM 断流 300ms | 调用 ASR `finish(reason="input_audio_gap_timeout")` 触发 final；不直接关闭 session |
 | protocol error | `error(..., scope="connection")` 后 `session_close(reason="protocol_error")` |
 
 BOOT 后长期没有 WakeNet 导致 `input_audio_idle_timeout` 是正常收口，不是协议错误。

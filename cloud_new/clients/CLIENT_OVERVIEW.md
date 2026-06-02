@@ -8,7 +8,7 @@
 
 | 类型 | 路径 | 说明 |
 |---|---|---|
-| ASR | `asr_client/` | `qwen3_api`、`qwen3_local`。 |
+| ASR | `asr_client/` | `funasr_api`、`qwen3_api`、`qwen3_local`。 |
 | Agent | `agent_client/` | `openai_chat`、`mock`。 |
 | TTS | `tts_client/` | `gpt_sovits_api`、`voxcpm2`、可选 `cosyvoice_api`。 |
 

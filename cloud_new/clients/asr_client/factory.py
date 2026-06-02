@@ -5,13 +5,14 @@ from pathlib import Path
 
 from .base import AsrClient
 from .errors import ASR_UNSUPPORTED_PROVIDER, AsrInputError
+from .client_funasr_api import FunAsrApiAsrClient, FunAsrApiAsrConfig
 from .client_qwen3_api import Qwen3ApiAsrClient, Qwen3ApiAsrConfig
 from .client_qwen3_local import Qwen3LocalAsrClient, Qwen3LocalAsrConfig
 
 
 @dataclass(frozen=True)
 class AsrClientConfig:
-    provider: str = "qwen3_local"
+    provider: str = "qwen3_api"
     url: str | None = None
     model: str | None = None
     model_path: str | None = None
@@ -46,6 +47,17 @@ def create_asr_client(config: AsrClientConfig | None = None) -> AsrClient:
                 base_url=config.url or default_config.base_url,
                 language=config.language,
                 model=config.model or default_config.model,
+                timeout_s=config.timeout_s if config.timeout_s is not None else default_config.timeout_s,
+                max_queue_size=config.max_queue_size or default_config.max_queue_size,
+            )
+        )
+    if provider in {"funasr_api", "funasr-api", "fun_asr_api", "fun-asr-api"}:
+        default_config = FunAsrApiAsrConfig()
+        return FunAsrApiAsrClient(
+            FunAsrApiAsrConfig(
+                base_url=config.url or default_config.base_url,
+                model=config.model or default_config.model,
+                language=config.language if config.language is not None else default_config.language,
                 timeout_s=config.timeout_s if config.timeout_s is not None else default_config.timeout_s,
                 max_queue_size=config.max_queue_size or default_config.max_queue_size,
             )

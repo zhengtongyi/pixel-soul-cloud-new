@@ -14,14 +14,16 @@ from urllib import parse
 from cloud_new.clients.asr_client import (
     ASR_CLIENT_CLOSED,
     ASR_INPUT_EMPTY,
-    ASR_INVALID_CONFIG,
     ASR_PROVIDER_BUSY,
+    ASR_PROVIDER_ERROR,
     ASR_UNSUPPORTED_PROVIDER,
     AsrAudioMetadata,
     AsrClientConfig,
     AsrInputError,
     AsrProviderError,
     AsrRequest,
+    FunAsrApiAsrClient,
+    Qwen3ApiAsrClient,
     Qwen3LocalAsrClient,
     Qwen3LocalAsrConfig,
     Qwen3StreamingApiAsrClient,
@@ -199,9 +201,9 @@ class AsrClientCoreTests(unittest.IsolatedAsyncioTestCase):
         type(self).total += 1
         started_at_ms = now_ms()
         self.recorder.event(case_id, "case_started")
-        with self.assertRaises(AsrInputError) as default_ctx:
-            create_asr_client(None)
-        self.assertEqual(default_ctx.exception.code, ASR_INVALID_CONFIG)
+        default_client = create_asr_client(None)
+        self.assertIsInstance(default_client, Qwen3ApiAsrClient)
+        await default_client.close()
 
         with self.assertRaises(AsrInputError) as unknown_ctx:
             create_asr_client(AsrClientConfig(provider="unknown"))
@@ -223,7 +225,7 @@ class AsrClientCoreTests(unittest.IsolatedAsyncioTestCase):
                 "case_id": case_id,
                 "provider": "qwen3_local_test_model",
                 "model_load_count": patch_state["call_count"],
-                "default_provider_error_code": default_ctx.exception.code,
+                "default_provider": default_client.provider,
                 "unknown_provider_error_code": unknown_ctx.exception.code,
             }
         )
@@ -247,7 +249,7 @@ class AsrClientCoreTests(unittest.IsolatedAsyncioTestCase):
                 started_at_ms=started_at_ms,
                 ended_at_ms=ended_at_ms,
                 assertions=[
-                    "default_provider_requires_model_path",
+                    "default_provider_is_qwen3_api",
                     "unknown_provider_rejected",
                     "qwen3_local_requires_model_path",
                     "qwen3_local_loads_on_create",
@@ -432,6 +434,8 @@ class AsrClientConfigTests(unittest.TestCase):
     def test_load_asr_client_config_example(self) -> None:
         config = load_asr_client_config()
         self.assertEqual(config.provider, "qwen3_api")
+        self.assertEqual(config.model, "Qwen3-ASR")
+        self.assertIsNone(config.language)
         self.assertFalse(config.streaming_enabled)
 
     def test_load_asr_client_config_reads_streaming_enabled(self) -> None:
@@ -511,6 +515,88 @@ class Qwen3ApiAsrClientTests(unittest.IsolatedAsyncioTestCase):
                 "/v1/audio/streaming/session/stream_1",
             ],
         )
+
+
+class FunAsrApiAsrClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_funasr_api_posts_model_and_parses_text(self) -> None:
+        with _FunAsrApiMockServer() as server:
+            client = create_asr_client(
+                AsrClientConfig(
+                    provider="funasr_api",
+                    url=server.base_url,
+                    model="fun-asr-nano",
+                    language="zh",
+                    max_queue_size=1,
+                    timeout_s=5,
+                )
+            )
+            try:
+                pcm = _pcm_bytes(ms=120)
+                result = await client.transcribe(
+                    AsrRequest(
+                        metadata=_metadata(bytes_len=len(pcm)),
+                        audio_bytes=pcm,
+                        trace_id="funasr-api-test",
+                    )
+                )
+            finally:
+                await client.close()
+
+        self.assertIsInstance(client, FunAsrApiAsrClient)
+        self.assertEqual(result.transcript, "你好")
+        self.assertEqual(result.provider_info.provider, "funasr_api")
+        self.assertEqual(result.provider_info.model, "fun-asr-nano")
+        self.assertEqual(result.provider_info.raw["server_elapsed_ms"], 9)
+        self.assertEqual(server.paths, ["/v1/audio/transcriptions"])
+        body = server.bodies[0]
+        self.assertIn(b'name="file"', body)
+        self.assertIn(b'name="model"', body)
+        self.assertIn(b"fun-asr-nano", body)
+        self.assertIn(b'name="language"', body)
+        self.assertIn(b"zh", body)
+
+    async def test_funasr_api_provider_error_and_queue_busy(self) -> None:
+        with _FunAsrApiMockServer(error_payload=True) as server:
+            client = create_asr_client(
+                AsrClientConfig(provider="funasr_api", url=server.base_url, timeout_s=5)
+            )
+            try:
+                try:
+                    await client.transcribe(_request("funasr-error"))
+                except AsrProviderError as exc:
+                    error_exc = exc
+                else:
+                    self.fail("funasr_api provider error was not raised")
+            finally:
+                await client.close()
+        self.assertEqual(error_exc.code, ASR_PROVIDER_ERROR)
+
+        with _FunAsrApiMockServer(delay_s=0.4) as slow_server:
+            busy_client = create_asr_client(
+                AsrClientConfig(
+                    provider="funasr_api",
+                    url=slow_server.base_url,
+                    max_queue_size=1,
+                    timeout_s=5,
+                )
+            )
+            first = asyncio.create_task(busy_client.transcribe(_request("funasr-busy-1")))
+            second: asyncio.Task[object] | None = None
+            try:
+                await asyncio.to_thread(slow_server.started.wait, 2)
+                second = asyncio.create_task(busy_client.transcribe(_request("funasr-busy-2")))
+                await asyncio.sleep(0.01)
+                try:
+                    await busy_client.transcribe(_request("funasr-busy-3"))
+                except AsrProviderError as exc:
+                    busy_exc = exc
+                else:
+                    self.fail("funasr_api queue busy was not raised")
+            finally:
+                tasks = [first, *([second] if second is not None else [])]
+                await asyncio.gather(*tasks, return_exceptions=True)
+                await busy_client.close()
+        self.assertEqual(busy_exc.code, ASR_PROVIDER_BUSY)
 
 
 async def _unlink_path(path: Path) -> None:
@@ -635,6 +721,69 @@ class _Qwen3StreamingApiMockServer:
             def _json(self, payload: dict[str, object]) -> None:
                 data = json.dumps(payload).encode("utf-8")
                 self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, _format: str, *_args: object) -> None:
+                return
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
+        assert self._server is not None
+        self._server.shutdown()
+        self._server.server_close()
+
+
+class _FunAsrApiMockServer:
+    def __init__(self, *, delay_s: float = 0.0, error_payload: bool = False) -> None:
+        self.delay_s = delay_s
+        self.error_payload = error_payload
+        self.paths: list[str] = []
+        self.bodies: list[bytes] = []
+        self.started = threading.Event()
+        self._server: ThreadingHTTPServer | None = None
+
+    @property
+    def base_url(self) -> str:
+        assert self._server is not None
+        host, port = self._server.server_address
+        return f"http://{host}:{port}"
+
+    def __enter__(self) -> "_FunAsrApiMockServer":
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                owner.started.set()
+                owner.paths.append(self.path)
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                owner.bodies.append(body)
+                if owner.delay_s:
+                    time.sleep(owner.delay_s)
+                if self.path != "/v1/audio/transcriptions" or b'name="file"' not in body:
+                    self.send_error(400)
+                    return
+                if owner.error_payload:
+                    self.send_response(200)
+                    data = b'{"error":"funasr failed"}'
+                else:
+                    self.send_response(200)
+                    data = json.dumps(
+                        {
+                            "text": "你好",
+                            "elapsed_ms": 9,
+                            "language": "zh",
+                            "segments": [{"text": "你", "start": 0, "end": 100}],
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8")
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()

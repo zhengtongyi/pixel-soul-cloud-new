@@ -12,7 +12,6 @@ param(
     [string]$PiAgentEnvFile = "",
     [string]$AgentConfig = "",
     [string]$RuntimeDir = "",
-    [switch]$StartPiAgent,
     [switch]$StartHermes,
     [switch]$SkipPiAgent,
     [switch]$SkipHermes,
@@ -64,6 +63,7 @@ function Start-Stack {
         throw "Failed to start WSL distro: $WslDistro"
     }
 
+    Invoke-WslServiceScript "stop_funasr_api.sh"
     Invoke-WslServiceScript "start_qwen3_asr_api.sh"
     if ($StartHermes -and -not $SkipHermes) {
         Invoke-WslServiceScript "start_hermes_gateway.sh"
@@ -116,6 +116,7 @@ function Stop-Stack {
     if ($state -eq "Running") {
         Invoke-WslServiceScript "stop_gpt_sovits_api.sh"
         Invoke-WslServiceScript "stop_hermes_gateway.sh"
+        Invoke-WslServiceScript "stop_funasr_api.sh"
         Invoke-WslServiceScript "stop_qwen3_asr_api.sh"
     } else {
         Write-Host "WSL distro is not running; skip WSL service stop. distro=$WslDistro state=$state"

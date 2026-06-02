@@ -21,7 +21,7 @@ def load_asr_client_config(path: str | Path | None = None) -> AsrClientConfig:
     if not isinstance(payload, dict):
         raise AsrInputError(ASR_INVALID_CONFIG, "ASR config must be a JSON object", provider="config")
 
-    provider = str(payload.get("default_provider") or "qwen3_local").strip()
+    provider = str(payload.get("default_provider") or "qwen3_api").strip()
     providers = payload.get("providers") or {}
     if not isinstance(providers, dict):
         raise AsrInputError(ASR_INVALID_CONFIG, "ASR config providers must be an object", provider="config")

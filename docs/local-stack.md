@@ -31,11 +31,11 @@ bash cloud_new/scripts/stop_gpt_sovits_api.sh
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `PIXEL_SOUL_GATEWAY_PORT` | `8765` | gateway WebSocket 端口 |
-| `PIXEL_SOUL_ASR_PORT` | `8001` | Qwen3-ASR wrapper 端口 |
+| `PIXEL_SOUL_ASR_PORT` | `8001` | Qwen3 ASR 非流式 server 端口 |
 | `PIXEL_SOUL_ASR_STREAMING` | `0` | 旧兼容开关；优先使用 `asr_client.config.json` 的 `streaming_enabled` |
 | `PIXEL_SOUL_TTS_PORT` | `9880` | GPT-SoVITS API 端口 |
 | `PIXEL_SOUL_LOCAL_AGENT_PROVIDER` | `mock` | 本地默认 Agent provider |
-| `PIXEL_SOUL_VAD_PROVIDER` | `off` | Cloud 默认不启用 server-side VAD；设备侧 VAD 断流后由 100ms gap 触发 ASR final |
+| `PIXEL_SOUL_VAD_PROVIDER` | `off` | Cloud 默认不启用 server-side VAD；设备侧 VAD 断流后由 300ms gap 触发 ASR final |
 | `PIXEL_SOUL_SMOKE_ENDPOINT_SILENCE_MS` | `1200` | 历史 smoke 尾静音配置；当前主路径更依赖停止上行 PCM 触发 gap final |
 
 ## Smoke 覆盖
@@ -50,7 +50,7 @@ bash cloud_new/scripts/stop_gpt_sovits_api.sh
 session_start
   -> session_start_ack
   -> binary input audio
-  -> 100ms input audio gap
+  -> 300ms input audio gap
   -> turn_new
   -> output_text
   -> binary output audio
@@ -87,4 +87,4 @@ PIXEL_SOUL_VAD_PROVIDER=off
 PIXEL_SOUL_VAD_MODEL_PATH=models/silero-vad-onnx/silero_vad.onnx
 ```
 
-建议在 `deploy/local/config/asr_client.config.json` 中设置 `"streaming_enabled": false`，降低 Qwen3 streaming vLLM 对显存的常驻占用；`PIXEL_SOUL_ASR_STREAMING` 只作为旧配置兜底。Silero ONNX 模型仍可放在 `models/silero-vad-onnx/silero_vad.onnx` 供显式实验使用，`models/` 已被 `.gitignore` 忽略；真实设备主路径默认不启用 Cloud Silero/RMS VAD。
+默认 `deploy/local/config/asr_client.config.json` 使用 `qwen3_api`，`streaming_enabled=false`。设备侧仍持续上传 PCM，Cloud 在 300ms 上行断流后一次性调用 Qwen3 ASR。Fun-ASR 脚本保留为手动实验路径；`PIXEL_SOUL_ASR_STREAMING` 只作为旧配置兜底。Silero ONNX 模型仍可放在 `models/silero-vad-onnx/silero_vad.onnx` 供显式实验使用，`models/` 已被 `.gitignore` 忽略；真实设备主路径默认不启用 Cloud Silero/RMS VAD。
