@@ -224,6 +224,7 @@ class DeviceSession:
         endpoint_detector_factory: EndpointDetectorFactory | None = None,
         input_audio_enhancer_factory: InputAudioEnhancerFactory | None = None,
         control_intent_classifier: ControlIntentClassifier | None = None,
+        voice_stop_output_enabled: bool = False,
     ) -> None:
         self.device_id = device_id
         self.audio_config = audio_config or DeviceAudioConfig()
@@ -238,6 +239,7 @@ class DeviceSession:
             or (lambda _config: BypassInputAudioEnhancer(reason="not_configured"))
         )
         self._control_intent_classifier = control_intent_classifier
+        self._voice_stop_output_enabled = voice_stop_output_enabled
         self._active_session_id: str | None = None
         self._agent_session_key: str | None = None
         self._active_audio_stream: _ActiveAudioStream | None = None
@@ -696,6 +698,19 @@ class DeviceSession:
             turn_id=turn_id,
             trace_id=metadata.trace_id,
         )
+        if (
+            probe_result is not None
+            and probe_result.route == "control"
+            and probe_result.control_id == "stop_output"
+            and not self._voice_stop_output_enabled
+        ):
+            _LOG.info(
+                "voice stop ignored session=%s turn=%s text=%s",
+                metadata.session_id,
+                turn_id,
+                user_text,
+            )
+            return
         if probe_result is None or probe_result.route != "control":
             ignore_reason = self._echo_guard_ignore_reason(user_text)
             if ignore_reason is not None:

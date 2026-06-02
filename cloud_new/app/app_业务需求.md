@@ -41,9 +41,9 @@ no-final、empty transcript、noise transcript、可忽略 ASR error 不产生 `
 
 ## 控制意图
 
-所有非空 ASR final 文本先调用内部 `ControlIntentClassifier`；顶层 intent 固定为 `normal`、`stop_output`、`end_session`、`control`。分类为控制类时执行本地控制，分类为 `normal` 或 classifier 失败时继续原 Agent streaming 链路。
+所有非空 ASR final 文本先调用内部 `ControlIntentClassifier`；顶层 intent 固定为 `normal`、`stop_output`、`end_session`、`control`。分类为 `normal` 或 classifier 失败时继续原 Agent streaming 链路；`end_session` 和设备反控类仍由 Cloud 执行本地控制。
 
-`ControlIntentClassifier` 默认先使用本地 MiniLM 分类头；置信度低于 `0.75` 或模型错误时按 `normal` 处理，继续原 Agent streaming 链路。只有显式配置 LLM provider/fallback 时才使用专用 `cloud_new.clients.llm_client` 发起 OpenAI Chat Completions 格式非流式请求，不复用正常 `AgentClient`，不发送主 `agent_session_key`。`stop_output`、`control` 命中时收口为 `turn_done`；`end_session` 命中时发送 `session_close(client_request)`。本轮不新增 `event/device_control`、`control_suggestion` 等外部 frame。
+`ControlIntentClassifier` 默认先使用本地 MiniLM 分类头；置信度低于 `0.75` 或模型错误时按 `normal` 处理，继续原 Agent streaming 链路。只有显式配置 LLM provider/fallback 时才使用专用 `cloud_new.clients.llm_client` 发起 OpenAI Chat Completions 格式非流式请求，不复用正常 `AgentClient`，不发送主 `agent_session_key`。语音 `stop_output` 默认关闭：命中时只忽略本段输入，不产生 `turn_new/turn_done`；无按键设备可通过 `PIXEL_SOUL_ENABLE_VOICE_STOP_OUTPUT=true` 恢复旧的 `turn_done` 收口。`control` 命中时收口为 `turn_done`；`end_session` 命中时发送 `session_close(client_request)`。本轮不新增 `event/device_control`、`control_suggestion` 等外部 frame。
 
 ## 播放回声防打断
 

@@ -132,17 +132,18 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await running
         self.assertTrue(ws.closed)
 
-    async def test_stop_output_short_circuits_agent_and_tts(self) -> None:
+    async def test_stop_output_is_ignored_by_default_without_agent_tts(self) -> None:
         asr = FakeAsrClient(transcript="stop")
         agent = FakeAgentClient(deltas=["unused"])
         tts = FakeTtsClient()
+        llm = FakeLlmClient('{"intent":"stop_output","control_action":null,"confidence":0.99}')
         ws = FakeGatewayWebSocket([session_start_payload()])
         with patch.dict(os.environ, {"PIXEL_SOUL_CONTROL_CLASSIFIER_PROVIDER": "llm"}):
             gateway = create_gateway(
                 asr_client=asr,
                 agent_client=agent,
                 tts_client=tts,
-                llm_client=FakeLlmClient('{"intent":"stop_output","control_action":null,"confidence":0.99}'),
+                llm_client=llm,
                 streaming_asr_factory=FakeStreamingAsrFactory(["stop"]),
             )
 
@@ -150,11 +151,13 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         session_id = await wait_for_session_start_ack(ws)
 
         ws.push_binary(b"\x00\x00")
-        await wait_until(lambda: any(payload.get("type") == "turn_done" for payload in ws.sent_json))
+        await wait_until(lambda: len(llm.requests) == 1)
 
         self.assertEqual(agent.stream_requests, [])
         self.assertEqual(tts.requests, [])
         self.assertEqual(ws.sent_binary, [])
+        self.assertNotIn("turn_new", json_types(ws))
+        self.assertNotIn("turn_done", json_types(ws))
         self.assertFalse(any(payload.get("type") == "event" for payload in ws.sent_json))
 
         ws.push_json({"type": "session_close", "session_id": session_id, "reason": "client_request"})

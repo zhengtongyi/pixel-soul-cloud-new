@@ -55,10 +55,29 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(first._control_intent_classifier._llm_client, llm_client)
         self.assertEqual(first._control_intent_classifier._confidence_threshold, 0.75)
         self.assertFalse(first._control_intent_classifier._fallback_llm)
+        self.assertFalse(first._voice_stop_output_enabled)
         self.assertEqual(first.audio_config.input.format, "pcm_s16le")
         self.assertEqual(second.audio_config.input.format, "wav")
         self.assertEqual(second._pipeline._config.target_sample_rate, 24000)
         self.assertEqual(second._pipeline._config.target_gain_db, 6)
+
+    async def test_device_session_factory_can_enable_voice_stop_output_for_legacy_devices(self) -> None:
+        with patch.dict("os.environ", {"PIXEL_SOUL_ENABLE_VOICE_STOP_OUTPUT": "true"}, clear=True):
+            session_factory = create_device_session_factory(
+                asr_client=object(),
+                agent_client=object(),
+                tts_client=object(),
+                llm_client=object(),
+            )
+
+        session = session_factory(
+            device_id="device_aabbccddeeff",
+            transport=FakeGatewayWebSocket([]),
+            audio_config=DeviceAudioConfig(),
+            idle_timeout_s=1.0,
+        )
+
+        self.assertTrue(session._voice_stop_output_enabled)
 
     async def test_control_classifier_defaults_to_local_threshold_without_llm_fallback(self) -> None:
         with patch.dict("os.environ", {}, clear=True):

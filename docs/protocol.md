@@ -232,7 +232,7 @@ Server 识别到有效人声、通过 output echo guard 并成功建立 voice jo
 }
 ```
 
-`output_text` 只表示可展示文本，不表示严格的 binary audio 边界。当前 Cloud 实现会把每句 `output_text` 放在该句首段有效 PCM 前发送；客户端不应依赖它切分 binary audio。当前实现还会在 output 首次下发后的 1.5 秒内丢弃上行 binary PCM，以避免设备播放回声触发自打断。1.5 秒后恢复 ASR；通过控制分类、短文本/短语气词和 LCS 回声过滤的有效人声会创建新 `turn_new` 并隐式替换旧 output context。当前 turn 的 voice/output 仍 active 时，45 秒 session idle timer 暂停，`turn_done` 后重新计时。
+`output_text` 只表示可展示文本，不表示严格的 binary audio 边界。当前 Cloud 实现会把每句 `output_text` 放在该句首段有效 PCM 前发送；客户端不应依赖它切分 binary audio。当前实现还会在 output 首次下发后的 1.5 秒内丢弃上行 binary PCM，以避免设备播放回声触发自打断。1.5 秒后恢复 ASR；普通有效人声通过短文本/短语气词和 LCS 回声过滤后会创建新 `turn_new` 并隐式替换旧 output context。语音 `stop_output` 默认忽略，不产生 `turn_new/turn_done`；播放期硬打断由 KEY `turn_terminate` 负责。当前 turn 的 voice/output 仍 active 时，45 秒 session idle timer 暂停，`turn_done` 后重新计时。
 
 ### binary output audio
 

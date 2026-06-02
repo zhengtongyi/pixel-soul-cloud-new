@@ -74,7 +74,8 @@ active 后收到其他 JSON type 时，返回 `unsupported_message_type`，随�
 - `ControlIntentClassifier` 默认本地 MiniLM 优先；低置信 `<0.75` 或模型错误时直接按 `normal` 进入 Agent。LLM fallback 仅在显式配置时启用。
 - classifier 不复用正常 `AgentClient`，也不发送正常 Agent 的 `agent_session_key` 或 Hermes session header。
 - classifier 返回 control 时由 `DeviceSession` 执行本地控制；返回 normal/uncertain、非法 JSON、timeout 或 provider error 时继续正常 Agent/TTS。
-- 命中 `stop_output` 或 `volume_up/down` 时只发送当前 turn 的 `turn_done`，不新增外部控制帧；`end_session` 发送 `session_close(client_request)`。
+- 语音 `stop_output` 默认关闭，命中时由 `DeviceSession` 在创建 `turn_new` 前忽略本段输入；`PIXEL_SOUL_ENABLE_VOICE_STOP_OUTPUT=true` 时才恢复旧的 `turn_done` 收口。
+- 命中 `volume_up/down` 等设备反控时只发送当前 turn 的 `turn_done`，不新增外部控制帧；`end_session` 发送 `session_close(client_request)`。
 
 ## Timeout
 

@@ -48,6 +48,17 @@
 {"text":"说说音量大的坏处","label":"normal"}
 {"text":"你觉得小声说话好吗","label":"normal"}
 {"text":"再补充一点","label":"normal"}
+{"text":"照","label":"normal"}
+{"text":"照。","label":"normal"}
+{"text":"照照","label":"normal"}
+{"text":"白白","label":"normal"}
+{"text":"白白了","label":"normal"}
+{"text":"白了","label":"normal"}
+{"text":"再贱","label":"normal"}
+{"text":"上。","label":"normal"}
+{"text":"下。","label":"normal"}
+{"text":"这个字是照","label":"normal"}
+{"text":"解释一下再见这个词","label":"normal"}
 {"text":"停下","label":"stop_output"}
 {"text":"停止","label":"stop_output"}
 {"text":"别说了","label":"stop_output"}
@@ -98,6 +109,10 @@
 {"text":"先不要回答了","label":"stop_output"}
 {"text":"打断一下","label":"stop_output"}
 {"text":"停","label":"stop_output"}
+{"text":"停下。","label":"stop_output"}
+{"text":"停下！","label":"stop_output"}
+{"text":"停一下~","label":"stop_output"}
+{"text":"别说了。","label":"stop_output"}
 {"text":"拜拜","label":"end_session"}
 {"text":"拜拜了","label":"end_session"}
 {"text":"拜拜啦","label":"end_session"}
@@ -119,6 +134,8 @@
 {"text":"goodbye","label":"end_session"}
 {"text":"see you","label":"end_session"}
 {"text":"拜 bye","label":"end_session"}
+{"text":"拜拜喽~","label":"end_session"}
+{"text":"拜拜喽～","label":"end_session"}
 {"text":"不聊了","label":"end_session"}
 {"text":"我走了","label":"end_session"}
 {"text":"回头再说","label":"end_session"}
@@ -149,6 +166,7 @@
 {"text":"先撤了","label":"end_session"}
 {"text":"good night goodbye","label":"end_session"}
 {"text":"大声点","label":"control:volume_up"}
+{"text":"大声点！","label":"control:volume_up"}
 {"text":"声音大一点","label":"control:volume_up"}
 {"text":"音量大一点","label":"control:volume_up"}
 {"text":"把音量调大","label":"control:volume_up"}
@@ -160,6 +178,7 @@
 {"text":"加大音量","label":"control:volume_up"}
 {"text":"小声点","label":"control:volume_down"}
 {"text":"声音小一点","label":"control:volume_down"}
+{"text":"声音小一点。","label":"control:volume_down"}
 {"text":"音量小一点","label":"control:volume_down"}
 {"text":"把音量调小","label":"control:volume_down"}
 {"text":"调低音量","label":"control:volume_down"}
@@ -170,13 +189,16 @@
 {"text":"安静一点","label":"control:volume_down"}
 {"text":"暂停","label":"control:pause"}
 {"text":"暂停播放","label":"control:pause"}
+{"text":"暂停播放。","label":"control:pause"}
 {"text":"先暂停一下","label":"control:pause"}
 {"text":"pause","label":"control:pause"}
 {"text":"下一首","label":"control:next"}
+{"text":"下一首。","label":"control:next"}
 {"text":"换下一首","label":"control:next"}
 {"text":"下一曲","label":"control:next"}
 {"text":"next","label":"control:next"}
 {"text":"上一首","label":"control:previous"}
+{"text":"上一首。","label":"control:previous"}
 {"text":"回到上一首","label":"control:previous"}
 {"text":"上一曲","label":"control:previous"}
 {"text":"previous","label":"control:previous"}

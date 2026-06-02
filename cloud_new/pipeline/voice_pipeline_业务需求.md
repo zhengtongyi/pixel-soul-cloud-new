@@ -196,12 +196,13 @@ DeviceSession
 规则：
 
 - 本地控制分类由 MiniLM 分类头给出，低置信 `<0.75` 直接按 `normal` 进入 Agent。
+- 设备反向控制类使用更保守的本地阈值 `0.85`；短 ASR 错字或短噪声命中 hard negative 时直接按 `normal`。
 - 所有非空 ASR final 文本都进入 `ControlIntentClassifier`，不再依赖 trigger lexicon。
 - “能不能停下”“请你别说了”“请把音量调大一点”等复杂文本由 classifier 判定；分类失败时继续进入 Agent。
 - `agent_hint` 只作为本轮轻量提示传给 Agent，不在 pipeline 内保存长期偏好。
 - `VoicePipeline.run_text_turn()` 接收上层传入的 `agent_hint`，但不自行判断控制意图。
 
-`ControlIntentClassifier` 不属于 `VoicePipeline` 主链路。它由 `DeviceSession` 调用，默认先用本地 MiniLM 分类；低置信 `<0.75` 或模型错误时直接返回 `normal`，交给 Agent。LLM fallback 仅在显式配置时启用。分类结果只给 app 层解析，不进入 sentence split、`output_text` 或 TTS。
+`ControlIntentClassifier` 不属于 `VoicePipeline` 主链路。它由 `DeviceSession` 调用，默认先用本地 MiniLM 分类；低置信 `<0.75`、设备反控低于 `0.85`、短 ASR 错字或模型错误时直接返回 `normal`，交给 Agent。LLM fallback 仅在显式配置时启用。分类结果只给 app 层解析，不进入 sentence split、`output_text` 或 TTS。语音 `stop_output` 默认只作为分类结果被忽略；KEY `turn_terminate` 是播放期打断主路径。
 
 ## 4. Agent streaming / TTS synthesize
 

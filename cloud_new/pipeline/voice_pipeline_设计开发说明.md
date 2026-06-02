@@ -691,7 +691,7 @@ class PreAgentRouteResult:
 1. trim 输入文本。
 2. 剥离首尾常见标点。
 3. 空文本返回 `intent_type="empty"`。
-4. 分类为 `stop_output` 时返回控制结果，不进入 Agent/TTS。
+4. 分类为 `stop_output` 时返回控制结果；`DeviceSession` 默认忽略该结果，不进入 Agent/TTS，也不创建 turn。
 5. 其他文本返回 `intent_type="normal"`。
 
 stop 判断规则：
@@ -699,7 +699,9 @@ stop 判断规则：
 - 只剥离整句首尾常见标点。
 - 英文控制词使用 casefold。
 - 中文短句和中英混合 ASR 文本都由分类器判断，不再依赖 exact/canonical 命中。
-- 否定句、长句、结束会话和设备动作文本都继续进入 Agent。
+- 本地分类对设备反向控制类使用 `0.85` 阈值，并用 hard negative / 短文本保护过滤 `照。`、`白白` 等 ASR 错字和噪声。
+- 否定句、长句继续进入 Agent；结束会话和设备动作文本交给 `DeviceSession` 执行。
+- 语音 `stop_output` 保留为分类标签，但默认不执行播放终止；KEY `turn_terminate` 是播放期打断主路径。
 
 ## 10. types.py
 

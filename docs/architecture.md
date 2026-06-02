@@ -64,7 +64,7 @@ DeviceSession 固定为 ai-session 语义：
 - streaming ASR 产生有效 final 文本后，Server 成功建立 voice job 才分配 active output context 并下发 `turn_new`。
 - `VoicePipeline` 的可展示文本映射为顶层 `output_text`，PCM 以独立 binary frame 下发。
 - 当前实现会在 output 首次下发后 1.5 秒内丢弃上行 PCM，1.5 秒后再用短文本、短语气词和 LCS overlap guard 过滤疑似 TTS 回声/干扰。
-- 当前 turn 的 voice worker 或 output 尚未完成时，45 秒 session idle timer 暂停，但 1.5 秒 hard-mute 后仍允许 ASR 识别 `stop` 等本地控制。
+- 当前 turn 的 voice worker 或 output 尚未完成时，45 秒 session idle timer 暂停。1.5 秒 hard-mute 后仍允许 ASR 识别 `end_session` 和设备反控；语音 `stop_output` 默认忽略，播放期硬打断由 KEY `turn_terminate` 负责。
 - 每个短句的 TTS synthesize 音频归一化后作为下行 binary frame 发送；Cloud 不再做 provider 内部分片或 200ms 聚合，播放缓冲交由设备侧处理。
 - `turn_done` 只在对应 `turn_new` 已成功发送且仍为当前 active output context 时下发。
 - 当前 turn 正常 `turn_done` 后，会关闭播放期间由回声/静音 PCM 创建的 input stream；下一轮用户 PCM 重新创建输入窗口。

@@ -1136,9 +1136,12 @@ class AiSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.snapshot().active_session_id, transport.json[0]["session_id"])
         await close_session(session, running)
 
-    async def test_stop_output_exact_sends_turn_done_without_agent_tts(self) -> None:
+    async def test_voice_stop_output_is_ignored_by_default_without_turn(self) -> None:
         transport = FakeTransport()
         pipeline = FakePipeline(text_chunks=[audio_chunk(kind="reply", text="unused")])
+        classifier = FakeControlIntentClassifier(
+            ControlProbeResult(route="control", control_id="stop_output", text="停止播放")
+        )
         stream_session = FakeStreamingAsrSession(
             finish_events=[StreamingAsrEvent(event_type="final", text="停下")]
         )
@@ -1146,9 +1149,41 @@ class AiSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
             device_id="client_001",
             pipeline=pipeline,
             transport=transport,
-            control_intent_classifier=FakeControlIntentClassifier(
-                ControlProbeResult(route="control", control_id="stop_output", text="停止播放")
-            ),
+            control_intent_classifier=classifier,
+            streaming_asr_factory=FakeStreamingAsrFactory([stream_session, FakeStreamingAsrSession()]),
+            endpoint_detector_factory=FakeEndpointDetectorFactory([FakeEndpointDetector([AudioEndpointDecision(endpoint=True)])]),
+        )
+        running = asyncio.create_task(session.run(session_start_payload(client_id="client_001")))
+        await wait_until(lambda: len(transport.json) >= 1)
+
+        transport.push_binary(b"\x01\x00")
+        await wait_until(lambda: len(classifier.calls) == 1)
+
+        message_types = [payload.get("type") for payload in transport.json]
+        self.assertEqual(pipeline.text_calls, 0)
+        self.assertNotIn("turn_new", message_types)
+        self.assertNotIn("turn_done", message_types)
+        self.assertNotIn("output_text", message_types)
+        self.assertEqual(transport.binary, [])
+        self.assertFalse(any(payload.get("event") == "turn_cancelled" for payload in transport.json))
+        self.assertEqual(session.snapshot().active_session_id, transport.json[0]["session_id"])
+        await close_session(session, running)
+
+    async def test_voice_stop_output_can_be_enabled_for_devices_without_key_interrupt(self) -> None:
+        transport = FakeTransport()
+        pipeline = FakePipeline(text_chunks=[audio_chunk(kind="reply", text="unused")])
+        classifier = FakeControlIntentClassifier(
+            ControlProbeResult(route="control", control_id="stop_output", text="停止播放")
+        )
+        stream_session = FakeStreamingAsrSession(
+            finish_events=[StreamingAsrEvent(event_type="final", text="停下")]
+        )
+        session = DeviceSession(
+            device_id="client_001",
+            pipeline=pipeline,
+            transport=transport,
+            control_intent_classifier=classifier,
+            voice_stop_output_enabled=True,
             streaming_asr_factory=FakeStreamingAsrFactory([stream_session, FakeStreamingAsrSession()]),
             endpoint_detector_factory=FakeEndpointDetectorFactory([FakeEndpointDetector([AudioEndpointDecision(endpoint=True)])]),
         )
@@ -1164,8 +1199,6 @@ class AiSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("turn_done", message_types)
         self.assertNotIn("output_text", message_types)
         self.assertEqual(transport.binary, [])
-        self.assertFalse(any(payload.get("event") == "turn_cancelled" for payload in transport.json))
-        self.assertEqual(session.snapshot().active_session_id, transport.json[0]["session_id"])
         await close_session(session, running)
 
     async def test_output_hard_mute_drops_input_without_asr_for_one_point_five_seconds(self) -> None:
@@ -1274,7 +1307,7 @@ class AiSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
         await wait_until(lambda: running.done())
         await running
 
-    async def test_stop_output_exact_is_allowed_after_hard_mute_while_output_turn_is_active(self) -> None:
+    async def test_voice_stop_output_is_ignored_after_hard_mute_while_output_turn_is_active(self) -> None:
         transport = FakeTransport()
         pipeline = OutputThenBlockingTextPipeline(transcript="hello", output_text="playing")
         first_stream = FakeStreamingAsrSession(
@@ -1283,18 +1316,19 @@ class AiSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
         stop_stream = FakeStreamingAsrSession(
             accept_events=[[StreamingAsrEvent(event_type="final", text="stop")]]
         )
+        classifier = FakeControlIntentClassifier(
+            results=[
+                ControlProbeResult(route="normal", control_id=None, text=None, reason="normal"),
+                ControlProbeResult(route="control", control_id="stop_output", text="停止播放"),
+            ]
+        )
         session = DeviceSession(
             device_id="client_001",
             pipeline=pipeline,
             transport=transport,
             idle_timeout_s=0.5,
             input_audio_gap_final_timeout_s=0.01,
-            control_intent_classifier=FakeControlIntentClassifier(
-                results=[
-                    ControlProbeResult(route="normal", control_id=None, text=None, reason="normal"),
-                    ControlProbeResult(route="control", control_id="stop_output", text="停止播放"),
-                ]
-            ),
+            control_intent_classifier=classifier,
             streaming_asr_factory=FakeStreamingAsrFactory([first_stream, stop_stream, FakeStreamingAsrSession()]),
             endpoint_detector_factory=FakeEndpointDetectorFactory([FakeEndpointDetector([]), FakeEndpointDetector([])]),
         )
@@ -1305,17 +1339,19 @@ class AiSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
         await wait_until(lambda: pipeline.output_started.is_set())
         session._output_started_at -= 1.6  # type: ignore[attr-defined]
         transport.push_binary(b"\x02\x00")
-        await wait_until(lambda: [payload.get("type") for payload in transport.json].count("turn_done") == 1)
+        await wait_until(lambda: len(classifier.calls) == 2)
 
         message_types = [payload.get("type") for payload in transport.json]
         self.assertEqual(stop_stream.audio, [b"\x02\x00"])
-        self.assertEqual(message_types.count("turn_new"), 2)
-        self.assertEqual(message_types.count("turn_done"), 1)
+        self.assertEqual(message_types.count("turn_new"), 1)
+        self.assertEqual(message_types.count("turn_done"), 0)
         self.assertEqual(pipeline.text_calls, 1)
         self.assertFalse(any(payload.get("reason") == "input_audio_idle_timeout" for payload in transport.json))
+        pipeline.release.set()
+        await wait_until(lambda: any(payload.get("type") == "turn_done" for payload in transport.json))
         await close_session(session, running)
 
-    async def test_stop_output_exact_is_allowed_after_output_hard_mute_window(self) -> None:
+    async def test_voice_stop_output_enabled_is_allowed_after_output_hard_mute_window(self) -> None:
         transport = FakeTransport()
         pipeline = FakePipeline(text_chunks=[audio_chunk(kind="reply", text="正在播放。")])
         first_stream = FakeStreamingAsrSession(
@@ -1328,6 +1364,7 @@ class AiSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
             device_id="client_001",
             pipeline=pipeline,
             transport=transport,
+            voice_stop_output_enabled=True,
             control_intent_classifier=FakeControlIntentClassifier(
                 results=[
                     ControlProbeResult(route="normal", control_id=None, text=None, reason="normal"),
@@ -1540,7 +1577,7 @@ class AiSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(transport.closed)
         await close_session(session, running)
 
-    async def test_classifier_stop_output_sends_turn_done_without_agent_tts(self) -> None:
+    async def test_classifier_stop_output_is_ignored_by_default_without_agent_tts(self) -> None:
         transport = FakeTransport()
         pipeline = FakePipeline(text_chunks=[audio_chunk(kind="reply", text="unused")])
         classifier = FakeControlIntentClassifier(
@@ -1561,13 +1598,13 @@ class AiSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
         await wait_until(lambda: len(transport.json) >= 1)
 
         transport.push_binary(b"\x01\x00")
-        await wait_until(lambda: any(payload.get("type") == "turn_done" for payload in transport.json))
+        await wait_until(lambda: len(classifier.calls) == 1)
 
         message_types = [payload.get("type") for payload in transport.json]
         self.assertEqual(len(classifier.calls), 1)
         self.assertEqual(pipeline.text_calls, 0)
-        self.assertIn("turn_new", message_types)
-        self.assertIn("turn_done", message_types)
+        self.assertNotIn("turn_new", message_types)
+        self.assertNotIn("turn_done", message_types)
         self.assertNotIn("output_text", message_types)
         self.assertEqual(transport.binary, [])
         self.assertFalse(any(payload.get("event") == "turn_cancelled" for payload in transport.json))

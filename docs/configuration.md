@@ -147,6 +147,11 @@ sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
 | `PIXEL_SOUL_LOCAL_CLASSIFIER_DEVICE` | `auto` | 可选 `auto`、`cpu`、`cuda` |
 | `PIXEL_SOUL_LOCAL_CLASSIFIER_CONFIDENCE_THRESHOLD` | `0.75` | 低于阈值时直接视为 `normal`，交给 Agent |
 | `PIXEL_SOUL_LOCAL_CLASSIFIER_FALLBACK_LLM` | `false` | 本地低置信或模型错误时是否兜底到 `LLM_CLIENT`；默认关闭以避免高延迟 |
+| `PIXEL_SOUL_ENABLE_VOICE_STOP_OUTPUT` | `false` | 是否启用语音 `stop_output` 控制；默认关闭，播放期打断主路径是设备 KEY `turn_terminate` |
+
+设备反向控制类 `control` 额外使用更保守的本地阈值 `0.85`，并对 `照。`、`白白` 等短 ASR 误识别 hard negative 直接降级为 `normal`。长度 `<=2` 的短文本如果不是明确控制短句，也会降级为 `normal`，避免外部噪声或错字触发设备动作。
+
+`stop_output` 仍作为分类器标签保留，用于无按键设备或调试。默认 `PIXEL_SOUL_ENABLE_VOICE_STOP_OUTPUT=false` 时，ASR final 被分类为 `stop_output` 会被 Cloud 直接忽略：不创建 `turn_new`，不进入 Agent/TTS，也不发送 `turn_done`。如果显式开启该变量，语音 `stop_output` 才会恢复旧行为：创建控制 turn 并以 `turn_done` 收口。
 
 模型文件需要预先下载；`model.safetensors` 约 `471MB`，建议给缓存目录预留 `600MB~1GB`。国内下载可临时设置：
 

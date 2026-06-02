@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -13,6 +14,7 @@ from cloud_new.clients.llm_client.errors import LLM_PROVIDER_TIMEOUT
 
 _LOG = logging.getLogger(__name__)
 CONTROL_PROBE_TIMEOUT_S = 2.0
+CONTROL_ACTION_CONFIDENCE_THRESHOLD = 0.85
 CONTROL_INTENTS = {"normal", "stop_output", "end_session", "control"}
 CONTROL_ACTIONS = {"volume_up", "volume_down", "pause", "next", "previous"}
 CONTROL_LABELS = {
@@ -43,6 +45,23 @@ _CONTROL_PROBE_SYSTEM_PROMPT = (
     "明确要求控制设备音量、暂停、上一首或下一首时 intent=control，并填写 control_action；"
     "普通对话、否定控制、引用控制词、解释词义或不确定时 intent=normal。"
 )
+_ASR_HARD_NEGATIVE_TEXTS = {
+    "照",
+    "白白",
+    "白白了",
+    "白了",
+    "再贱",
+    "再见词",
+}
+_SHORT_CONTROL_TEXT_ALLOWLIST = {
+    "暂停",
+    "小声",
+    "大声",
+    "轻点",
+    "响点",
+    "高点",
+    "低点",
+}
 
 
 @dataclass(frozen=True)
@@ -121,6 +140,7 @@ class ControlIntentClassifier:
                     return _normal("model_error")
             else:
                 normalized = normalize_control_result(local_result, reason="local_minilm")
+                guarded = _guard_local_result(user_text, normalized)
                 _LOG.info(
                     "control local classifier result: intent=%s control_action=%s confidence=%s reason=%s elapsed_ms=%s",
                     normalized.intent,
@@ -129,7 +149,10 @@ class ControlIntentClassifier:
                     normalized.reason,
                     _elapsed_ms(local_started),
                 )
-                if _is_confident(normalized, self._confidence_threshold):
+                if guarded is not None:
+                    return guarded
+                threshold = _local_confidence_threshold(normalized, self._confidence_threshold)
+                if _is_confident(normalized, threshold):
                     return normalized
                 if not self._fallback_llm:
                     return _normal("local_low_confidence", confidence=normalized.confidence)
@@ -327,6 +350,34 @@ def _normal(reason: str, *, confidence: float | None = None) -> ControlProbeResu
 
 def _is_confident(result: ControlProbeResult, threshold: float) -> bool:
     return result.confidence is not None and result.confidence >= threshold
+
+
+def _guard_local_result(user_text: str, result: ControlProbeResult) -> ControlProbeResult | None:
+    if result.intent == "normal":
+        return None
+    key = _control_text_key(user_text)
+    if key in _ASR_HARD_NEGATIVE_TEXTS:
+        return _normal("asr_hard_negative", confidence=result.confidence)
+    if result.intent == "control" and len(key) <= 2 and key not in _SHORT_CONTROL_TEXT_ALLOWLIST:
+        return _normal("short_control_text", confidence=result.confidence)
+    return None
+
+
+def _local_confidence_threshold(result: ControlProbeResult, base_threshold: float) -> float:
+    if result.intent == "control":
+        return max(base_threshold, CONTROL_ACTION_CONFIDENCE_THRESHOLD)
+    return base_threshold
+
+
+def _control_text_key(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    return "".join(
+        ch
+        for ch in normalized
+        if not ch.isspace()
+        and not unicodedata.category(ch).startswith("P")
+        and not unicodedata.category(ch).startswith("S")
+    )
 
 
 def _optional_confidence(value: object) -> float | None:

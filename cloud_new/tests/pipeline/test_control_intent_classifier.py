@@ -112,6 +112,118 @@ class ControlIntentClassifierCallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.confidence, 0.74)
         self.assertEqual(llm_client.complete_requests, [])
 
+    async def test_local_classifier_known_asr_short_error_defaults_to_normal(self) -> None:
+        llm_client = FakeLlmClient(reply='{"intent":"control","control_action":"previous","confidence":0.99}')
+        classifier = ControlIntentClassifier(
+            llm_client=llm_client,
+            local_provider=FakeLocalProvider(
+                ControlProbeResult(
+                    route="control",
+                    control_id="previous",
+                    text="上一首",
+                    intent="control",
+                    control_action="previous",
+                    confidence=0.91,
+                )
+            ),
+            fallback_llm=True,
+        )
+
+        result = await classifier.classify(
+            user_text="照。",
+            device_id="device_001",
+            session_id="sess_001",
+            turn_id="turn_001",
+            trace_id="trace_001",
+        )
+
+        self.assertEqual(result.intent, "normal")
+        self.assertEqual(result.reason, "asr_hard_negative")
+        self.assertEqual(result.confidence, 0.91)
+        self.assertEqual(llm_client.complete_requests, [])
+
+    async def test_local_classifier_short_ambiguous_control_text_defaults_to_normal(self) -> None:
+        llm_client = FakeLlmClient(reply='{"intent":"control","control_action":"previous","confidence":0.99}')
+        classifier = ControlIntentClassifier(
+            llm_client=llm_client,
+            local_provider=FakeLocalProvider(
+                ControlProbeResult(
+                    route="control",
+                    control_id="previous",
+                    text="上一首",
+                    intent="control",
+                    control_action="previous",
+                    confidence=0.95,
+                )
+            ),
+            fallback_llm=True,
+        )
+
+        result = await classifier.classify(
+            user_text="上。",
+            device_id="device_001",
+            session_id="sess_001",
+            turn_id="turn_001",
+            trace_id="trace_001",
+        )
+
+        self.assertEqual(result.intent, "normal")
+        self.assertEqual(result.reason, "short_control_text")
+        self.assertEqual(llm_client.complete_requests, [])
+
+    async def test_local_classifier_clear_short_control_text_is_allowed(self) -> None:
+        classifier = ControlIntentClassifier(
+            llm_client=FakeLlmClient(),
+            local_provider=FakeLocalProvider(
+                ControlProbeResult(
+                    route="control",
+                    control_id="pause",
+                    text="暂停",
+                    intent="control",
+                    control_action="pause",
+                    confidence=0.95,
+                )
+            ),
+        )
+
+        result = await classifier.classify(
+            user_text="暂停。",
+            device_id="device_001",
+            session_id="sess_001",
+            turn_id="turn_001",
+            trace_id="trace_001",
+        )
+
+        self.assertEqual(result.intent, "control")
+        self.assertEqual(result.control_action, "pause")
+
+    async def test_local_classifier_control_action_uses_stricter_confidence(self) -> None:
+        classifier = ControlIntentClassifier(
+            llm_client=FakeLlmClient(),
+            local_provider=FakeLocalProvider(
+                ControlProbeResult(
+                    route="control",
+                    control_id="next",
+                    text="下一首",
+                    intent="control",
+                    control_action="next",
+                    confidence=0.80,
+                )
+            ),
+        )
+
+        result = await classifier.classify(
+            user_text="下一首。",
+            device_id="device_001",
+            session_id="sess_001",
+            turn_id="turn_001",
+            trace_id="trace_001",
+        )
+
+        self.assertEqual(result.intent, "normal")
+        self.assertEqual(result.reason, "local_low_confidence")
+        self.assertEqual(result.confidence, 0.80)
+
     async def test_local_classifier_error_defaults_to_normal_without_llm(self) -> None:
         llm_client = FakeLlmClient(reply='{"intent":"end_session","control_action":null,"confidence":0.99}')
         classifier = ControlIntentClassifier(

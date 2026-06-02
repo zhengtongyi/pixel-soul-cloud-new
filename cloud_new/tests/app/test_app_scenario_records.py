@@ -5,6 +5,7 @@ import json
 import os
 import unittest
 from typing import Callable
+from unittest.mock import patch
 
 from cloud_new.app import create_gateway
 from cloud_new.tests.app.test_app_integration import (
@@ -12,6 +13,7 @@ from cloud_new.tests.app.test_app_integration import (
     FakeAgentClient,
     FakeAsrClient,
     FakeGatewayWebSocket,
+    FakeLlmClient,
     FakeStreamingAsrFactory,
     FakeTtsClient,
     error_codes,
@@ -72,19 +74,29 @@ class AppScenarioRecordTests(unittest.IsolatedAsyncioTestCase):
         asr = FakeAsrClient(transcript="停下")
         agent = FakeAgentClient(deltas=["should not run"])
         tts = FakeTtsClient()
-        gateway = create_gateway(asr_client=asr, agent_client=agent, tts_client=tts, streaming_asr_factory=FakeStreamingAsrFactory(["停下"]))
+        llm = FakeLlmClient('{"intent":"stop_output","control_action":null,"confidence":0.99}')
+        with patch.dict(os.environ, {"PIXEL_SOUL_CONTROL_CLASSIFIER_PROVIDER": "llm"}):
+            gateway = create_gateway(
+                asr_client=asr,
+                agent_client=agent,
+                tts_client=tts,
+                llm_client=llm,
+                streaming_asr_factory=FakeStreamingAsrFactory(["停下"]),
+            )
         ws = FakeGatewayWebSocket([session_start_payload()])
 
         running = asyncio.create_task(gateway.handle_device_ws(ws))
         session_id = await _start_session(ws)
         ws.push_binary(b"\x00\x00")
-        await wait_until(lambda: any(payload.get("type") == "turn_done" for payload in ws.sent_json))
+        await wait_until(lambda: len(llm.requests) == 1)
         ws.push_json({"type": "session_close", "session_id": session_id, "reason": "client_request"})
         await running
 
         self.assertEqual(agent.stream_requests, [])
         self.assertEqual(tts.requests, [])
-        return _result(ws, agent_called=False, tts_called=False, assertions=["turn_done", "no_agent", "no_tts"])
+        self.assertNotIn("turn_new", json_types(ws))
+        self.assertNotIn("turn_done", json_types(ws))
+        return _result(ws, agent_called=False, tts_called=False, assertions=["no_turn", "no_agent", "no_tts"])
 
     async def _voice_busy(self) -> dict[str, object]:
         asr = FakeAsrClient(transcript="你好")

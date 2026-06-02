@@ -54,10 +54,16 @@ def create_device_session_factory(
     pipeline_config: VoicePipelineConfig | None = None,
     streaming_asr_factory: StreamingAsrSessionFactory | None = None,
     control_intent_classifier: ControlIntentClassifier | None | object = _UNSET_CONTROL_INTENT_CLASSIFIER,
+    voice_stop_output_enabled: bool | None = None,
 ) -> DeviceSessionFactory:
     """创建 Gateway 需要的 session factory；每个设备连接独立 VoicePipeline。"""
     if control_intent_classifier is _UNSET_CONTROL_INTENT_CLASSIFIER:
         control_intent_classifier = _create_control_intent_classifier(llm_client)
+    resolved_voice_stop_output_enabled = (
+        _env_enabled_default("PIXEL_SOUL_ENABLE_VOICE_STOP_OUTPUT", False)
+        if voice_stop_output_enabled is None
+        else voice_stop_output_enabled
+    )
 
     def factory(
         *,
@@ -82,6 +88,7 @@ def create_device_session_factory(
             streaming_asr_factory=streaming_asr_factory,
             input_audio_enhancer_factory=create_input_audio_enhancer,
             control_intent_classifier=control_intent_classifier,
+            voice_stop_output_enabled=resolved_voice_stop_output_enabled,
         )
 
     return factory
