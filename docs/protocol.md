@@ -21,6 +21,10 @@ Client                         Server
   |<------------------------------|
   | binary output audio...        |
   |<------------------------------|
+  | turn_terminate(optional)      |
+  |------------------------------>|
+  | turn_terminate_ack            |
+  |<------------------------------|
   | turn_done                     |
   |<------------------------------|
   | session_close                 |
@@ -35,7 +39,7 @@ Client                         Server
 - `protocol_version` 必须是 `ai-session-ws/1`。
 - `client_id` 是外部协议字段；Server 内部可能映射为 `device_id` 用于连接表。
 - `input_media_config` 和 `output_media_config` 声明本 session 的媒体能力。
-- `session_start_ack.accepted=true` 后 session active，Client 可以发送 `wake_start`，也可以直接持续上传 binary PCM。
+- `session_start_ack.accepted=true` 后 session active，Client 可以发送 `wake_start`、KEY 单击产生的 `turn_terminate`，也可以直接持续上传 binary PCM。
 
 非法首帧收口：
 
@@ -136,7 +140,23 @@ WebSocket transport decode error 在 `session_start_ack` 前由 Gateway 作为 p
 
 ### binary input audio
 
-`session_start_ack.accepted=true` 后，Client 发送 binary input audio frame。当前主路径由设备侧 VAD 在一句话结束时停止上行 PCM；Server 根据 `session_start.input_media_config` 解释音频，送入 streaming ASR，并在 200ms 无新 PCM 后调用 ASR `finish(input_audio_gap_timeout)` 取得 final。
+`session_start_ack.accepted=true` 后，Client 发送 binary input audio frame。当前主路径由设备侧 VAD 在一句话结束时停止上行 PCM；Server 根据 `session_start.input_media_config` 解释音频，送入 streaming ASR，并在 100ms 无新 PCM 后调用 ASR `finish(input_audio_gap_timeout)` 取得 final。
+
+### `turn_terminate`
+
+设备 KEY 单击需要停止当前播报 turn 时发送。它不是 ASR 文本，不创建新 `turn_new`，不触发 Agent/TTS，也不关闭 session。
+
+```json
+{
+  "type": "turn_terminate",
+  "session_id": "sess_xxx",
+  "turn_id": "turn_xxx",
+  "trace_id": "optional-trace-id",
+  "reason": "key_click"
+}
+```
+
+`session_id`、`turn_id`、`reason` 必填；`reason` 当前只接受 `key_click`。`session_id` 不匹配时返回 `session_id_mismatch`，session 保持 active。当前无 active turn 或 `turn_id` 不匹配时，Server 返回 `turn_terminate_ack(accepted=false)`，不关闭 session，也不取消其他 turn。
 
 ### `session_close`
 
@@ -212,11 +232,26 @@ Server 识别到有效人声、通过 output echo guard 并成功建立 voice jo
 }
 ```
 
-`output_text` 只表示可展示文本，不表示严格的 binary audio 边界。当前 Cloud 实现会把每句 `output_text` 放在该句首段有效 PCM 前发送；客户端不应依赖它切分 binary audio。当前实现还会在 output 首次下发后的 3 秒内丢弃上行 binary PCM，以避免设备播放回声触发自打断。3 秒后恢复 ASR；当前 turn 的 voice/output 仍 active 时，45 秒 session idle timer 暂停，`turn_done` 后重新计时。
+`output_text` 只表示可展示文本，不表示严格的 binary audio 边界。当前 Cloud 实现会把每句 `output_text` 放在该句首段有效 PCM 前发送；客户端不应依赖它切分 binary audio。当前实现还会在 output 首次下发后的 1.5 秒内丢弃上行 binary PCM，以避免设备播放回声触发自打断。1.5 秒后恢复 ASR；通过控制分类、短文本/短语气词和 LCS 回声过滤的有效人声会创建新 `turn_new` 并隐式替换旧 output context。当前 turn 的 voice/output 仍 active 时，45 秒 session idle timer 暂停，`turn_done` 后重新计时。
 
 ### binary output audio
 
 Server 以独立 binary frame 下发 PCM。binary output audio 不携带 JSON metadata，归属由当前 active output context 决定。当前 Cloud 实现保留 Agent SSE 分句，但每个短句使用非流式 `TtsClient.synthesize()` 生成完整音频；该短句音频归一化后作为 binary frame 下发，不再做 provider 内部分片或云端 200ms 聚合；播放 jitter buffer 由设备侧负责。
+
+### `turn_terminate_ack`
+
+```json
+{
+  "type": "turn_terminate_ack",
+  "session_id": "sess_xxx",
+  "turn_id": "turn_xxx",
+  "trace_id": "optional-trace-id",
+  "accepted": true,
+  "reason": "key_click"
+}
+```
+
+`accepted=true` 表示 Server 已终止匹配的 active turn，取消未下发输出、清理 output context 和 hard-mute 状态，并保持 session active。`accepted=false` 表示本次请求没有命中可终止 turn，`reason` 为 `no_active_turn` 或 `turn_mismatch`。ACK 只用于诊断和测试闭环，设备不需要等待 ACK 才停止本地播放。
 
 ### `turn_done`
 
@@ -229,7 +264,7 @@ Server 以独立 binary frame 下发 PCM。binary output audio 不携带 JSON me
 }
 ```
 
-`turn_done` 只表示当前 turn 正常完成，不关闭 session。Server 只有在成功发送过对应 `turn_new`，且该 `turn_id` 仍是当前 active output context 时，才会发送 `turn_done`。
+`turn_done` 只表示当前 turn 正常完成，不关闭 session。Server 只有在成功发送过对应 `turn_new`，且该 `turn_id` 仍是当前 active output context 时，才会发送 `turn_done`。`turn_terminate` 主动终止的 turn 不再发送 `turn_done`。
 
 ### `session_close`
 
@@ -264,4 +299,5 @@ post-session 的 `input_audio_idle_timeout`、`client_request`、`protocol_error
 - session 创建失败使用固定公开错误 `error(code="session_create_failed", message="session create failed", retryable=false, scope=connection)`，不得下发真实异常文本。
 - transport decode error 和非法消息类型是 `retryable=false`、`scope=connection`。pre-session 由 Gateway 发送不带 `session_id` 的 `session_close(reason="protocol_error")`；post-session 由 DeviceSession 发送带 active `session_id` 的 `session_close(reason="protocol_error")` 并关闭 WebSocket。
 - active 后 `session_close.session_id` 缺失、为空或不匹配时返回 `session_id_mismatch`，该错误是 `scope=session`，不发送 `session_close(protocol_error)`，不关闭 WebSocket。
+- active 后 `turn_terminate` 缺少必填字段或 `reason` 非法时返回 `invalid_turn_terminate`，该错误是 `scope=session`，不发送 `session_close(protocol_error)`，不关闭 WebSocket。
 - provider 内部路径、token、cookie、真实 endpoint、堆栈等不得下发给设备。

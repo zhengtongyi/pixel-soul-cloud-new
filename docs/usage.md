@@ -122,8 +122,9 @@ Docker Compose 只启动 gateway。默认 Docker 配置通过 `host.docker.inter
 6. 接收 turn_new
 7. 接收 output_text
 8. 接收连续 binary output audio 并播放
-9. 接收 turn_done
-10. 继续持续上行下一轮音频，或发送 session_close
+9. 可选：KEY 单击时发送 turn_terminate，接收 turn_terminate_ack
+10. 正常播放完成时接收 turn_done
+11. 继续持续上行下一轮音频，或发送 session_close
 ```
 
 完整字段见 [WebSocket 协议](protocol.md)。
@@ -137,6 +138,7 @@ Docker Compose 只启动 gateway。默认 Docker 配置通过 `host.docker.inter
 - session active 后的 binary 音频按 `session_start_ack.input_media_config` 解释。
 - 下行 `output_text` 只更新文本展示；下行音频是独立连续 binary PCM。
 - 收到新 `turn_new` 时，设备应把旧 output context 视为已被隐式替换。
+- KEY 单击可发送 `turn_terminate(reason="key_click")` 主动终止当前 turn；设备不需要等待 `turn_terminate_ack` 才停止本地播放，session 保持 active。
 - `session_close` 结束 session；BOOT 后长期无 WakeNet 收到 `input_audio_idle_timeout` 是正常收口。
 
 ## 音频格式

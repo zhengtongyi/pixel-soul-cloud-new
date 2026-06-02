@@ -18,9 +18,33 @@ python -m cloud_new.app.server
 | `PIXEL_SOUL_INPUT_ENHANCER_PROVIDER` | 输入音频增强 provider，默认 `ffmpeg`；`off` 表示 bypass |
 | `PIXEL_SOUL_INPUT_ENHANCER_ENABLE_AFFTDN` | 是否启用 `afftdn` FFT 降噪，默认关闭 |
 | `PIXEL_SOUL_INPUT_ENHANCER_DUMP_DIR` | raw/processed PCM 调试 dump 目录，默认关闭 |
-| `PIXEL_SOUL_LLM_CONFIG` | 控制意图预分类 LLM 配置路径，建议指向独立 `llm_client.config.json` |
+| `PIXEL_SOUL_LLM_CONFIG` | 可选控制意图 LLM 配置路径；默认本地分类不再使用，只有显式启用 LLM provider/fallback 时才读取 |
 
-Docker 部署可参考 `deploy/docker/config/llm_client.config.json`。该配置只用于长文本控制意图预分类，不应包含正常 Agent streaming/session header 专用字段。
+Docker 部署可参考 `deploy/docker/config/llm_client.config.json`。该配置只用于显式启用的控制意图 LLM 分类，不应包含正常 Agent streaming/session header 专用字段。
+
+## Local MiniLM Classifier
+
+新部署默认使用本地 MiniLM 做全量 ASR final 控制意图分类。低置信度 `<0.75` 或本地模型错误时直接按 `normal` 交给 Agent，不再默认请求远程 `LLM_CLIENT`。首次部署需要准备本地模型和分类头：
+
+```powershell
+python -m pip install -r requirements-local-classifier.txt
+$env:HF_ENDPOINT="https://hf-mirror.com"
+python -m cloud_new.scripts.download_local_classifier_model
+python -m cloud_new.scripts.train_local_control_classifier
+```
+
+模型缓存和训练产物默认放在：
+
+```text
+deploy/local/models/hf
+deploy/local/models/control_intent_minilm.joblib
+```
+
+这些文件不提交到仓库。若 GPU 显存影响 GPT-SoVITS，可设置：
+
+```text
+PIXEL_SOUL_LOCAL_CLASSIFIER_DEVICE=cpu
+```
 
 ## 协议检查
 
@@ -52,7 +76,7 @@ Docker 部署可参考 `deploy/docker/config/llm_client.config.json`。该配置
 ### Timeout
 
 - `input_audio_idle_timeout`：session active 后 45 秒未成功进入 Agent/voice job。BOOT 后长期无 WakeNet、上行 PCM 断流或持续无有效 final 都是正常收口。
-- 上行 PCM 断流 200ms 只触发 ASR `finish(reason="input_audio_gap_timeout")`，不是 session close reason。
+- 上行 PCM 断流 100ms 只触发 ASR `finish(reason="input_audio_gap_timeout")`，不是 session close reason。
 - post-session `session_close` 必须带 `session_id`。
 
 ## 安全边界

@@ -205,8 +205,8 @@ class VoicePipelineTests(unittest.IsolatedAsyncioTestCase):
 
         hint = agent.stream_requests[0].agent_hint or ""
         self.assertIn("自然、连贯、完整的中文口语", hint)
-        self.assertIn("使用 。！？!?； 断句", hint)
-        self.assertIn("每句话尽可能保持五到二十五个字", hint)
+        self.assertIn("使用 。！？!?；，, 断句", hint)
+        self.assertIn("每句话尽可能保持十到二十五个字", hint)
         self.assertIn("如果文本较长，请拆成多句", hint)
         self.assertNotIn("一到两句", hint)
         self.assertNotIn("不超过20个字符", hint)
@@ -225,7 +225,7 @@ class VoicePipelineTests(unittest.IsolatedAsyncioTestCase):
         hint = agent.stream_requests[0].agent_hint or ""
         self.assertIn("用户反馈声音或表达太打扰", hint)
         self.assertIn("自然、连贯、完整的中文口语", hint)
-        self.assertIn("每句话尽可能保持五到二十五个字", hint)
+        self.assertIn("每句话尽可能保持十到二十五个字", hint)
         self.assertNotIn("不超过20个字符", hint)
 
     async def test_agent_delta_sentence_is_synthesized_before_done(self) -> None:
@@ -438,19 +438,51 @@ class VoicePipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([request.text for request in tts.requests], ["第一句。第二句到了。", "第三句尾巴。"])
         self.assertEqual([chunk.text for chunk in chunks], ["第一句。第二句到了。", "第三句尾巴。"])
 
-    async def test_comma_and_colon_do_not_trigger_sentence_split(self) -> None:
+    async def test_comma_triggers_sentence_split_once_min_chars_is_reached(self) -> None:
         tts = FakeTtsClient()
         pipeline = VoicePipeline(
             asr_client=FakeAsrClient(),
-            agent_client=FakeAgentClient(stream_events=[AgentStreamEvent(event_type="delta", delta="好的，马上查：请等一下。"), done_event()]),
+            agent_client=FakeAgentClient(
+                stream_events=[AgentStreamEvent(event_type="delta", delta="这是第一段内容已经够长，后面继续处理。"), done_event()]
+            ),
             tts_client=tts,
             config=VoicePipelineConfig(max_sentence_chars=80),
         )
 
         chunks = await run_text_turn(pipeline, **stream_kwargs(user_text="hello", kind="reply"))
 
-        self.assertEqual([request.text for request in tts.requests], ["好的，马上查：请等一下。"])
-        self.assertEqual([chunk.text for chunk in chunks], ["好的，马上查：请等一下。"])
+        self.assertEqual([request.text for request in tts.requests], ["这是第一段内容已经够长，", "后面继续处理。"])
+        self.assertEqual([chunk.text for chunk in chunks], ["这是第一段内容已经够长，", "后面继续处理。"])
+
+    async def test_ascii_comma_triggers_sentence_split_once_min_chars_is_reached(self) -> None:
+        tts = FakeTtsClient()
+        pipeline = VoicePipeline(
+            asr_client=FakeAsrClient(),
+            agent_client=FakeAgentClient(
+                stream_events=[AgentStreamEvent(event_type="delta", delta="这是第一段内容已经够长,后面继续处理。"), done_event()]
+            ),
+            tts_client=tts,
+            config=VoicePipelineConfig(max_sentence_chars=80),
+        )
+
+        chunks = await run_text_turn(pipeline, **stream_kwargs(user_text="hello", kind="reply"))
+
+        self.assertEqual([request.text for request in tts.requests], ["这是第一段内容已经够长,", "后面继续处理。"])
+        self.assertEqual([chunk.text for chunk in chunks], ["这是第一段内容已经够长,", "后面继续处理。"])
+
+    async def test_colon_does_not_trigger_sentence_split(self) -> None:
+        tts = FakeTtsClient()
+        pipeline = VoicePipeline(
+            asr_client=FakeAsrClient(),
+            agent_client=FakeAgentClient(stream_events=[AgentStreamEvent(event_type="delta", delta="这是第一段内容已经够长：后面继续处理。"), done_event()]),
+            tts_client=tts,
+            config=VoicePipelineConfig(max_sentence_chars=80),
+        )
+
+        chunks = await run_text_turn(pipeline, **stream_kwargs(user_text="hello", kind="reply"))
+
+        self.assertEqual([request.text for request in tts.requests], ["这是第一段内容已经够长：后面继续处理。"])
+        self.assertEqual([chunk.text for chunk in chunks], ["这是第一段内容已经够长：后面继续处理。"])
 
     async def test_ascii_semicolon_does_not_trigger_sentence_split(self) -> None:
         tts = FakeTtsClient()

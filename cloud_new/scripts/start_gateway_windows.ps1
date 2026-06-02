@@ -136,6 +136,8 @@ $env:PIXEL_SOUL_AGENT_CONFIG = $AgentConfig
 $env:PIXEL_SOUL_TTS_CONFIG = $TtsConfig
 if (Test-Path $LlmConfig) {
     $env:PIXEL_SOUL_LLM_CONFIG = $LlmConfig
+} elseif (Test-Path (Join-Path $ProjectRoot "cloud_new\clients\llm_client\llm_client.config.example.json")) {
+    $env:PIXEL_SOUL_LLM_CONFIG = Join-Path $ProjectRoot "cloud_new\clients\llm_client\llm_client.config.example.json"
 } else {
     Remove-Item Env:PIXEL_SOUL_LLM_CONFIG -ErrorAction SilentlyContinue
 }
@@ -154,7 +156,7 @@ $proc = Start-Process `
 
 Set-Content -Encoding ASCII -Path $PidFile -Value $proc.Id
 
-$deadline = (Get-Date).AddSeconds(20)
+$deadline = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt $deadline) {
     if ($proc.HasExited) {
         Get-Content $OutLog, $ErrLog -ErrorAction SilentlyContinue

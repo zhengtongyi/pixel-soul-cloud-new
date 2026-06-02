@@ -3,19 +3,44 @@
 本目录放置本地开发和联调用的服务管理脚本。当前推荐部署形态是：
 
 ```text
-ASR / Hermes Agent / TTS: Ubuntu-24.04-PIXEL WSL
-Gateway:                 Windows
-ESP32 WebSocket:         ws://<Windows LAN IP>:8769
+ASR / TTS:       Ubuntu-24.04-PIXEL WSL
+Agent / Gateway: Windows
+ESP32 WebSocket: ws://<Windows LAN IP>:8769
 ```
 
 默认端口：
 
 ```text
 ASR:            127.0.0.1:8001
-Hermes Agent:   127.0.0.1:8645
+Hermes optional: 127.0.0.1:8645
 TTS:            127.0.0.1:9880
 Windows gateway 0.0.0.0:8769
 pi-agent gateway 127.0.0.1:8787
+```
+
+## 本地文本分类模型
+
+Gateway 默认使用 `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` 做全量 ASR final 控制意图分类。首次使用前先准备依赖、模型缓存和训练后的分类头：
+
+```powershell
+python -m pip install -r requirements-local-classifier.txt
+$env:HF_ENDPOINT="https://hf-mirror.com"
+python -m cloud_new.scripts.download_local_classifier_model
+python -m cloud_new.scripts.train_local_control_classifier
+python -m cloud_new.scripts.benchmark_local_control_classifier
+```
+
+默认产物：
+
+```text
+deploy\local\models\hf
+deploy\local\models\control_intent_minilm.joblib
+```
+
+如果分类模型影响 GPT-SoVITS GPU 显存，设置：
+
+```text
+PIXEL_SOUL_LOCAL_CLASSIFIER_DEVICE=cpu
 ```
 
 ## 一键管理
@@ -32,16 +57,16 @@ cd D:\Tools\ESP-IDF\projects\worktrees\pixel-soul-cloud-new-asr-streaming
 powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_windows.ps1 -Action status
 ```
 
-一键启动 `Ubuntu-24.04-PIXEL` 内的 ASR / Hermes Agent / TTS，并启动 Windows gateway：
+一键启动 `Ubuntu-24.04-PIXEL` 内的 ASR / TTS、Windows 侧 pi-agent gateway，并启动 Windows gateway：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_windows.ps1 -Action start
 ```
 
-一键只启动 ASR / pi-agent gateway / TTS，不启动 Hermes 和 Windows gateway：
+一键只启动 ASR / pi-agent gateway / TTS，不启动 Windows gateway：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_windows.ps1 -Action start -StartPiAgent -SkipHermes -SkipGateway
+powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_windows.ps1 -Action start -SkipGateway
 ```
 
 一键停止服务，包括 Windows gateway、WSL 内 ASR / Hermes Agent / TTS，以及 pi-agent gateway：
@@ -103,8 +128,8 @@ powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_
 # 指定 Agent 配置，例如临时切到 pi-agent
 -AgentConfig D:\path\to\agent_client.pi_agent.config.json
 
-# start 时同时启动 pi-agent gateway
--StartPiAgent
+# start 时显式启动 Hermes Agent（默认不启动）
+-StartHermes
 
 # stop/restart 时跳过 pi-agent gateway
 -SkipPiAgent
@@ -179,7 +204,7 @@ powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\stop_gateway_window
 
 ## pi-agent gateway
 
-pi-agent gateway 是独立的 Windows 侧 provider gateway，默认端口 `8787`。仅当需要验证 pi-agent 切换时启动。统一脚本的 `stop/restart` 默认会一起停止 pi-agent gateway；`start` 默认不启动它，需要显式加 `-StartPiAgent`。pi-agent 默认读取专属 env 文件里的 `PI_AGENT_DEEPSEEK_API_KEY`，脚本会把它映射给 runtime profile 需要的 `DEEPSEEK_API_KEY`。`API_SERVER_KEY` 只属于 Hermes gateway，不用于 pi-agent。
+pi-agent gateway 是独立的 Windows 侧 provider gateway，默认端口 `8787`。统一脚本的 `start` 默认会启动 pi-agent gateway，`stop/restart` 默认会一起停止 pi-agent gateway。pi-agent 默认读取专属 env 文件里的 `PI_AGENT_DEEPSEEK_API_KEY`，脚本会把它映射给 runtime profile 需要的 `DEEPSEEK_API_KEY`。`API_SERVER_KEY` 只属于 Hermes gateway，不用于 pi-agent。
 
 默认 profile 是当前仓库内的良子实例：
 
@@ -238,7 +263,7 @@ cloud_new\scripts\pi_agent_profiles\liangzi\user.md
 通过统一脚本启动：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_windows.ps1 -Action start -StartPiAgent
+powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_windows.ps1 -Action start
 ```
 
 通过统一脚本停止：
@@ -326,6 +351,6 @@ wsl -l -v
 
 - 不要手动把 API key 打到日志或 README。
 - 默认 `stop` 脚本只停止服务，不关闭 `Ubuntu-24.04-PIXEL`。
-- Windows gateway 默认读取 `deploy\local\config\agent_client.config.json`，当前默认指向 Hermes Agent。
+- Windows gateway 默认读取 `deploy\local\config\agent_client.config.json`，当前默认指向 pi-agent gateway。
 - 如果端口被占用，先用 `-Action status` 找到占用进程，再按对应脚本停止。
 - `verify -Full` 会真实请求 ASR / Agent / TTS，比握手验证更慢，也会产生下行音频记录。

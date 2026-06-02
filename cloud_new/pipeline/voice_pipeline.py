@@ -44,8 +44,8 @@ def _pcm_duration_ms(
     return int(bytes_len * 1000 / bytes_per_second)
 
 
-# 优先按完整句标点切 TTS；逗号、小数点不切，避免把短回复和天气数值拆碎。
-_SENTENCE_PUNCTUATION = set("。！？!?；")
+# 优先按自然停顿标点切 TTS；小数点和冒号不切，避免把天气数值和提示文本拆碎。
+_SENTENCE_PUNCTUATION = set("。！？!?；，,")
 _DISPLAY_EXTRA_CHARS = set(
     "，。！？、；：“”‘’（）《》〈〉【】〔〕「」『』—…·～￥％＋－＝／＃＠＆＊,.!?;:\"'()[]{}<>~+-=/#@&*%"
 )
@@ -55,8 +55,8 @@ _NOISE_FILLER_CHARS = set("嗯啊呃哦喔唔咳哈哼")
 _NOISE_ASCII_TEXTS = {"ah", "uh", "um", "hmm", "hm", "mm", "er", "eh"}
 _SHORT_REPLY_HINT = (
     "请使用自然、连贯、完整的中文口语回答，避免换行、列表、Markdown、emoji、英文缩写和复杂符号。"
-    "使用 。！？!?； 断句。"
-    "每句话尽可能保持五到二十五个字；如果文本较长，请拆成多句，不要省略必要内容。"
+    "使用 。！？!?；，, 断句。"
+    "每句话尽可能保持十到二十五个字；如果文本较长，请拆成多句，不要省略必要内容。"
     "仅使用3500常用汉字、常见口语地名设备字和常见标点，数字请改用中文数字表达。"
     "不要输出表情符号、英文、阿拉伯数字和生僻字。"
 )
@@ -116,7 +116,7 @@ class VoicePipelineConfig:
     target_sample_rate: int = 16000
     target_channels: int = 1
     target_gain_db: int = 0
-    min_sentence_chars: int = 5
+    min_sentence_chars: int = 10
     max_sentence_chars: int = 25
     tts_prefetch_queue_size: int = 3
     tts_concurrency: int = 1

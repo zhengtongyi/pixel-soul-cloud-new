@@ -10,6 +10,7 @@ from cloud_new.app import create_gateway
 from cloud_new.app.device_session import StreamingAsrEvent, StreamingAsrMetadata
 from cloud_new.clients.agent_client import AgentRequest, AgentResult, AgentStreamEvent
 from cloud_new.clients.asr_client import AsrProviderInfo, AsrRequest, AsrResult, AsrTiming
+from cloud_new.clients.llm_client import LlmRequest, LlmResponse
 from cloud_new.clients.tts_client import TtsAudioRef, TtsProviderError, TtsProviderInfo, TtsRequest, TtsResult, TtsTiming
 from cloud_new.pipeline import derive_agent_session_key
 
@@ -19,7 +20,13 @@ CLIENT_ID = "device_aabbccddeeff"
 
 class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self._env_patch = patch.dict(os.environ, {"PIXEL_SOUL_INPUT_ENHANCER_PROVIDER": "off"})
+        self._env_patch = patch.dict(
+            os.environ,
+            {
+                "PIXEL_SOUL_INPUT_ENHANCER_PROVIDER": "off",
+                "PIXEL_SOUL_CONTROL_CLASSIFIER_PROVIDER": "off",
+            },
+        )
         self._env_patch.start()
 
     async def asyncTearDown(self) -> None:
@@ -130,12 +137,14 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         agent = FakeAgentClient(deltas=["unused"])
         tts = FakeTtsClient()
         ws = FakeGatewayWebSocket([session_start_payload()])
-        gateway = create_gateway(
-            asr_client=asr,
-            agent_client=agent,
-            tts_client=tts,
-            streaming_asr_factory=FakeStreamingAsrFactory(["stop"]),
-        )
+        with patch.dict(os.environ, {"PIXEL_SOUL_CONTROL_CLASSIFIER_PROVIDER": "llm"}):
+            gateway = create_gateway(
+                asr_client=asr,
+                agent_client=agent,
+                tts_client=tts,
+                llm_client=FakeLlmClient('{"intent":"stop_output","control_action":null,"confidence":0.99}'),
+                streaming_asr_factory=FakeStreamingAsrFactory(["stop"]),
+            )
 
         running = asyncio.create_task(gateway.handle_device_ws(ws))
         session_id = await wait_for_session_start_ack(ws)
@@ -297,6 +306,19 @@ class FakeAgentClient:
         yield AgentStreamEvent(event_type="done", full_text="".join(self.deltas))
 
     async def close(self, *, drain: bool = True, timeout_s: float = 10.0) -> None:
+        return None
+
+
+class FakeLlmClient:
+    def __init__(self, reply: str) -> None:
+        self.reply = reply
+        self.requests: list[LlmRequest] = []
+
+    async def complete(self, request: LlmRequest) -> LlmResponse:
+        self.requests.append(request)
+        return LlmResponse(text=self.reply, raw={})
+
+    async def close(self) -> None:
         return None
 
 

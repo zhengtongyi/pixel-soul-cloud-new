@@ -6,7 +6,7 @@
 
 ```text
 cloud_new/pipeline/voice_pipeline.py
-cloud_new/pipeline/pre_agent_router.py
+cloud_new/pipeline/control_intent_classifier.py
 cloud_new/pipeline/control_intent_classifier.py
 cloud_new/pipeline/types.py
 cloud_new/pipeline/events.py
@@ -16,8 +16,7 @@ cloud_new/pipeline/__init__.py
 职责划分：
 
 - `voice_pipeline.py`：ASR -> Agent stream -> 句子切分 -> TTS synthesize -> PCM chunk 的核心编排。
-- `pre_agent_router.py`：Agent 前的空文本、明确控制 exact route、疑似控制 trigger lexicon 和普通文本路由。
-- `control_intent_classifier.py`：对疑似控制长文本做非流式 LLM JSON 分类，解析白名单结果，失败时回退 normal。
+- `control_intent_classifier.py`：对所有非空 ASR final 做四类控制意图分类，本地 MiniLM 优先，低置信 `<0.75` 直接按 `normal` 进入 Agent；LLM fallback 仅显式配置时启用。
 - `types.py`：pipeline 与 app 层共享的 session、turn、audio 输入和 ID 派生类型。
 - `events.py`：轻量 session/error event 数据结构。
 - `__init__.py`：导出 pipeline 对外使用的类型和函数。
@@ -35,8 +34,8 @@ cloud_new/pipeline/__init__.py
        |      |
        |      v
        |  +----------------------------+
-       |  | pre_agent_router.py        |
-       |  | exact route / trigger      |
+       |  | control_intent_classifier  |
+       |  | MiniLM / optional LLM      |
        |  +----------------------------+
        |              |
        |              v
@@ -87,7 +86,7 @@ class VoicePipelineConfig:
     target_sample_rate: int = 16000
     target_channels: int = 1
     target_gain_db: int = 0
-    min_sentence_chars: int = 5
+    min_sentence_chars: int = 10
     max_sentence_chars: int = 25
     tts_prefetch_queue_size: int = 3
     tts_concurrency: int = 1
@@ -97,9 +96,9 @@ class VoicePipelineConfig:
 说明：
 
 - `target_*` 是设备输出 PCM 约束，必须和固件播放格式保持一致。
-- `min_sentence_chars` 是标点触发 TTS 的最小合并阈值，默认 `5`，用于减少过短文本频繁请求 TTS。
+- `min_sentence_chars` 是标点触发 TTS 的最小合并阈值，默认 `10`，用于减少过短文本频繁请求 TTS。
 - `max_sentence_chars` 是单个 `reply_text` / TTS request 的硬上限；未遇到完整句标点时，达到该长度也必须 flush。
-- 默认切句目标是 `5~25` 字；Agent done 的尾包允许小于 `5` 字。
+- 默认切句目标是 `10~25` 字；Agent done 的尾包允许小于 `10` 字。
 - `tts_prefetch_queue_size` 是未下发 TTS task 的最大预取窗口，默认 `3`。
 - `tts_concurrency` 是同一 turn 内 TTS synthesize 并发数，默认 `1`，避免本地 8GB 显存环境抢占。
 - TTS raw one-shot 输出会经 `normalize_tts_audio()` 转为设备 PCM。
@@ -427,7 +426,7 @@ agent_hint
 ```text
 请使用自然、连贯、完整的中文口语回答，避免换行、列表、Markdown、emoji、英文缩写和复杂符号。
 使用 。！？!?； 断句。
-每句话尽可能保持五到二十五个字；如果文本较长，请拆成多句，不要省略必要内容。
+每句话尽可能保持十到二十五个字；如果文本较长，请拆成多句，不要省略必要内容。
 仅使用3500常用汉字、常见口语地名设备字和常见标点，数字请改用中文数字表达。
 不要输出表情符号、英文、阿拉伯数字和生僻字。
 ```
@@ -460,7 +459,7 @@ _SENTENCE_PUNCTUATION = set("。！？!?；")
 
 规则：
 
-- `。！？!?；` 在累计文本达到 `min_sentence_chars` 后触发句子 ready。
+- `。！？!?；，,` 在累计文本达到 `min_sentence_chars` 后触发句子 ready。
 - 累计文本不足 `min_sentence_chars` 时继续合并，避免过短文本频繁 TTS。
 - 逗号、顿号、冒号、英文分号和小数点不切句。
 - 未遇到完整句标点但累计达到 `max_sentence_chars` 时，必须强制切分。
@@ -628,7 +627,7 @@ TtsOutputConfig(mode="bytes", preferred_format="raw")
 - 设备侧播放体验来自 Agent SSE 句子级增量、短句级 TTS synthesize 和有序 TTS task 预取；Cloud 不再做 200ms PCM 聚合。
 - `PipelineAudioChunk` 只承载 PCM 与对应文本，是否发 JSON/binary 由 `DeviceSession` 决定。
 
-## 9. pre_agent_router 实现
+## 9. ControlIntentClassifier 实现
 
 `route_pre_agent_text(user_text)` 返回 `PreAgentRouteResult`：
 
@@ -692,14 +691,14 @@ class PreAgentRouteResult:
 1. trim 输入文本。
 2. 剥离首尾常见标点。
 3. 空文本返回 `intent_type="empty"`。
-4. 命中 stop exact 短句返回 `intent_type="stop_output"`。
+4. 分类为 `stop_output` 时返回控制结果，不进入 Agent/TTS。
 5. 其他文本返回 `intent_type="normal"`。
 
 stop 判断规则：
 
 - 只剥离整句首尾常见标点。
 - 英文控制词使用 casefold。
-- 中文短句必须 exact/canonical 命中。
+- 中文短句和中英混合 ASR 文本都由分类器判断，不再依赖 exact/canonical 命中。
 - 否定句、长句、结束会话和设备动作文本都继续进入 Agent。
 
 ## 10. types.py

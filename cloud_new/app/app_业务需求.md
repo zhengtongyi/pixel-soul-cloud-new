@@ -1,6 +1,6 @@
 # app 业务需求
 
-`cloud_new.app` 是当前 `ai-session-ws/1` WebSocket gateway 的业务入口。当前对外协议只保留 `session_start -> session_start_ack -> wake_start(optional) -> binary PCM -> turn_new -> output_text -> binary PCM -> turn_done -> session_close`。
+`cloud_new.app` 是当前 `ai-session-ws/1` WebSocket gateway 的业务入口。当前对外协议只保留 `session_start -> session_start_ack -> wake_start(optional) -> binary PCM -> turn_new -> output_text -> binary PCM -> turn_done -> session_close` 主链路，并允许设备 KEY 单击通过 `turn_terminate -> turn_terminate_ack` 主动终止当前 turn。
 
 ## 业务目标
 
@@ -10,10 +10,11 @@
 - `wake_start(cold_start_warmup=true)` 成功建立 voice job 后创建 `wake_greeting` turn，下发问候文本和音频；缺省或 `false` 时只记录唤醒通知。
 - hard-mute 窗口之外，上行 `pcm_s16le` 经 FFmpeg input audio enhancer 后送入 ASR；增强失败时 ASR bypass 使用原始 PCM。Cloud 默认不启用 server-side VAD/RMS，改由设备侧 VAD 在 endpoint 后停止上行 PCM。
 - 对通过 echo guard 的有效 ASR final 创建 Server-owned `turn_id`，并下发 `turn_new`。
-- ASR final 先做本地明确控制短句路由；疑似控制长文本通过专用 `clients.llm_client` 做非流式分类，失败时回退正常 Agent streaming。
+- ASR final 不再走 `pre_agent_router`；所有非空文本统一进入 `ControlIntentClassifier`。本地 MiniLM 先做四类分类，低置信 `<0.75` 或模型错误时直接按 `normal` 交给 Agent，不再默认请求大模型分类。
 - 下行文本使用顶层 `output_text`，音频使用独立 binary PCM。
 - 只在成功创建 active output context 后发送 `turn_done`。
-- 当前 output 首次下发后的 3 秒内丢弃上行 PCM，不进入 ASR，也不识别停止词。
+- 当前 output 首次下发后的 1.5 秒内丢弃上行 PCM，不进入 ASR，也不识别停止词。
+- KEY 单击使用 `turn_terminate(reason="key_click")` 终止匹配的 active turn；Cloud 返回 `turn_terminate_ack`，取消未下发输出并保持 session active，不复用 `turn_done` 或 `turn_cancelled`。
 - 通过 `session_close` 统一 timeout、client request、protocol error 和 server shutdown 收口。
 
 ## 非当前协议
@@ -28,7 +29,8 @@
 | 媒体配置缺失、结构非法或字段不支持 | `invalid_media_config` |
 | active 后旧消息 | `unsupported_message_type` + `session_close(protocol_error)` |
 | 45 秒未成功进入 Agent/voice job | `session_close(input_audio_idle_timeout)`，正常收口 |
-| 上行 PCM 断流 200ms | 手动调用 ASR `finish(input_audio_gap_timeout)`，不直接关闭 session |
+| 上行 PCM 断流 100ms | 手动调用 ASR `finish(input_audio_gap_timeout)`，不直接关闭 session |
+| `turn_terminate` 缺少必填字段或 `reason` 非法 | `error(code="invalid_turn_terminate", scope="session")`，保持 session active |
 | Server 忙 | `error(code="server_busy", retryable=true, scope="session")`，不默认关闭 session |
 
 pre-session protocol error 的 `session_close(protocol_error)` 可不带 `session_id`；post-session close 必须带当前 `session_id`。
@@ -39,16 +41,16 @@ no-final、empty transcript、noise transcript、可忽略 ASR error 不产生 `
 
 ## 控制意图
 
-明确控制短句由本地路由执行，不进入 Agent/TTS。疑似控制但不确定的自然语言文本先调用内部 `ControlIntentClassifier`；分类为 control 时执行本地控制，分类为 normal/uncertain 或 classifier 失败时继续原 Agent streaming 链路。
+所有非空 ASR final 文本先调用内部 `ControlIntentClassifier`；顶层 intent 固定为 `normal`、`stop_output`、`end_session`、`control`。分类为控制类时执行本地控制，分类为 `normal` 或 classifier 失败时继续原 Agent streaming 链路。
 
-`ControlIntentClassifier` 使用专用 `cloud_new.clients.llm_client` 发起 OpenAI Chat Completions 格式非流式请求，不复用正常 `AgentClient`，不发送主 `agent_session_key`。`stop_output`、`volume_up/down` 命中时收口为 `turn_done`；`end_session` 命中时发送 `session_close(client_request)`。本轮不新增 `event/device_control`、`control_suggestion` 等外部 frame。
+`ControlIntentClassifier` 默认先使用本地 MiniLM 分类头；置信度低于 `0.75` 或模型错误时按 `normal` 处理，继续原 Agent streaming 链路。只有显式配置 LLM provider/fallback 时才使用专用 `cloud_new.clients.llm_client` 发起 OpenAI Chat Completions 格式非流式请求，不复用正常 `AgentClient`，不发送主 `agent_session_key`。`stop_output`、`control` 命中时收口为 `turn_done`；`end_session` 命中时发送 `session_close(client_request)`。本轮不新增 `event/device_control`、`control_suggestion` 等外部 frame。
 
 ## 播放回声防打断
 
 为了避免设备播放 TTS 时被自身扬声器回声打断，Cloud 在 output active 后做两层保护：
 
-- 首次成功发送 `output_text` 或 binary PCM 后 3 秒内，所有上行 binary PCM 直接丢弃，不创建 ASR session、不跑 endpoint，也不识别 `stop`。
-- 3 秒后恢复 ASR。ASR final 先走本地 exact 控制路由；普通文本如果归一化后有效显示字符数 `<= 2`，或与最近下发 TTS 文本的 `LCS(asr, tts) / len(asr) >= 0.85`，则视为回声并忽略；3 个有效字符及以上允许进入新 turn。
+- 首次成功发送 `output_text` 或 binary PCM 后 1.5 秒内，所有上行 binary PCM 直接丢弃，不创建 ASR session、不跑 endpoint，也不识别 `stop`。
+- 1.5 秒后恢复 ASR。ASR final 先做控制意图分类；未分类为控制类的文本如果归一化后有效显示字符数 `<= 2`、或长度 `<= 4` 且全部为短语气词、或与最近下发 TTS 文本的 `LCS(asr, tts) / len(asr) >= 0.85`，则视为回声/干扰并忽略；其他 3 个有效字符及以上文本允许进入新 turn。
 - 当前 turn 正在 voice worker / output active 期间，45 秒 session idle timer 暂停，避免长回复播放中被输入超时关闭 session。
 - 当前 turn 正常 `turn_done` 后，播放期间创建的 input stream 会被关闭；下一轮用户 PCM 到达时重新创建干净的输入窗口。
 

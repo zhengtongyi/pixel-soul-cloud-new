@@ -31,8 +31,7 @@
 ```text
 DeviceSession
   -> VoicePipeline.transcribe_audio(audio)
-  -> pre_agent_router exact route / trigger lexicon
-  -> ControlIntentClassifier for suspected control text
+  -> ControlIntentClassifier for every non-empty ASR final text
   -> VoicePipeline.run_text_turn(...)
   -> Agent stream delta/done
   -> sentence ready
@@ -66,7 +65,7 @@ DeviceSession
         | 否            | 是
         v               v
 +----------------+   +-------------------------------+
-| PipelineError  |   | pre_agent_router              |
+| PipelineError  |   | ControlIntentClassifier       |
 | 空文本 / 噪声   |   | 进入 Agent 前控制路由          |
 +----------------+   +---------------+---------------+
                                     |
@@ -184,7 +183,7 @@ DeviceSession
 
 ## 3. Pre-Agent Router 边界
 
-`pre_agent_router` 是进入 Agent 前的文本控制路由，通常由 `DeviceSession` 在拿到 ASR final 后调用。
+`pre_agent_router` 已不再参与运行链路。`DeviceSession` 在拿到非空 ASR final 后统一调用 `ControlIntentClassifier`。
 
 它识别：
 
@@ -196,13 +195,13 @@ DeviceSession
 
 规则：
 
-- 本地控制只做 exact/canonical 命中。
-- `should_probe_control_intent()` 只标记疑似控制文本，最终控制权交给 app 层 `ControlIntentClassifier`。
+- 本地控制分类由 MiniLM 分类头给出，低置信 `<0.75` 直接按 `normal` 进入 Agent。
+- 所有非空 ASR final 文本都进入 `ControlIntentClassifier`，不再依赖 trigger lexicon。
 - “能不能停下”“请你别说了”“请把音量调大一点”等复杂文本由 classifier 判定；分类失败时继续进入 Agent。
 - `agent_hint` 只作为本轮轻量提示传给 Agent，不在 pipeline 内保存长期偏好。
 - `VoicePipeline.run_text_turn()` 接收上层传入的 `agent_hint`，但不自行判断控制意图。
 
-`ControlIntentClassifier` 不属于 `VoicePipeline` 主链路。它由 `DeviceSession` 调用，底层使用 `cloud_new.clients.llm_client.complete()` 发起非流式 OpenAI Chat Completions 请求，只返回分类文本给 app 层解析，不进入 sentence split、`output_text` 或 TTS。
+`ControlIntentClassifier` 不属于 `VoicePipeline` 主链路。它由 `DeviceSession` 调用，默认先用本地 MiniLM 分类；低置信 `<0.75` 或模型错误时直接返回 `normal`，交给 Agent。LLM fallback 仅在显式配置时启用。分类结果只给 app 层解析，不进入 sentence split、`output_text` 或 TTS。
 
 ## 4. Agent streaming / TTS synthesize
 
@@ -214,11 +213,11 @@ DeviceSession
 - `agent_session_key` 只传给 Agent provider，不能进入 `PipelineAudioChunk`，也不能下发设备。
 - `AgentRequest.agent_hint` 会合并业务 hint 和短句输出约束。
 - Agent `delta` 到来后追加到句子 buffer。
-- 完整句标点 `。！？!?；` 在累计文本达到 `min_sentence_chars` 后触发句子 ready。
+- 自然停顿标点 `。！？!?；，,` 在累计文本达到 `min_sentence_chars` 后触发句子 ready。
 - 累计文本不足 `min_sentence_chars` 时，即使命中完整句标点，也继续合并后续文本，避免频繁 TTS 破坏连贯性。
 - 逗号、顿号、冒号、英文分号和小数点不触发 TTS，避免短回复和天气数值被切碎。
 - 未遇到完整句标点但累计达到 `max_sentence_chars` 时，必须强制切分并进入 TTS。
-- 默认目标是每个 TTS 文本尽量落在 `5~25` 字；Agent `done` 产生的尾包允许小于 `5` 字。
+- 默认目标是每个 TTS 文本尽量落在 `10~25` 字；Agent `done` 产生的尾包允许小于 `10` 字。
 - Agent `done` 时 flush 剩余可播文本。
 - 每句调用 `TtsClient.synthesize()`；默认最多预取 `3` 个未下发短句，TTS 并发默认 `1`，避免 8GB 显存环境下并发 OOM。
 - TTS request 使用 `TtsOutputConfig(mode="bytes", preferred_format="raw")`。
@@ -237,7 +236,7 @@ DeviceSession
 ```text
 请使用自然、连贯、完整的中文口语回答，避免换行、列表、Markdown、emoji、英文缩写和复杂符号。
 使用 。！？!?； 断句。
-每句话尽可能保持五到二十五个字；如果文本较长，请拆成多句，不要省略必要内容。
+每句话尽可能保持十到二十五个字；如果文本较长，请拆成多句，不要省略必要内容。
 仅使用3500常用汉字、常见口语地名设备字和常见标点。
 数字请改用中文数字表达。
 不要输出表情符号、英文、阿拉伯数字和生僻字。

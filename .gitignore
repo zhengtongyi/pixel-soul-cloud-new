@@ -27,6 +27,7 @@ cloud_new/clients/tts_client/voice/*liangzi*
 # Local no-Docker generated files
 deploy/local/config/
 deploy/local/logs/
+deploy/local/models/
 deploy/local/run/
 deploy/local/local_stack.env
 local_providers/

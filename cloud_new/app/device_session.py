@@ -19,7 +19,6 @@ from cloud_new.audio import (
     create_endpoint_detector,
 )
 from cloud_new.pipeline.control_intent_classifier import ControlIntentClassifier, ControlProbeResult
-from cloud_new.pipeline.pre_agent_router import PreAgentRouteResult, route_pre_agent_text, should_probe_control_intent
 from cloud_new.pipeline.types import (
     AudioTurnInput,
     AudioUploadInfo,
@@ -34,10 +33,14 @@ from cloud_new.pipeline.voice_pipeline import PipelineAudioChunk, PipelineError,
 _LOG = logging.getLogger(__name__)
 _BUSY_RECV_POLL_TIMEOUT_S = 0.5
 _DEFAULT_SESSION_IDLE_TIMEOUT_S = 45.0
-_DEFAULT_INPUT_AUDIO_GAP_FINAL_TIMEOUT_S = 0.2
-_OUTPUT_HARD_MUTE_S = 3.0
+_DEFAULT_INPUT_AUDIO_GAP_FINAL_TIMEOUT_S = 0.1
+_OUTPUT_HARD_MUTE_S = 1.5
 _ECHO_GUARD_TEXT_TTL_S = 10.0
 _ECHO_GUARD_SHORT_TEXT_CHARS = 2
+_ECHO_GUARD_SHORT_FILLER_CHARS = frozenset(
+    "\u55ef\u6069\u554a\u963f\u5443\u989d\u54e6\u5594\u5662\u5514\u54ce\u8bf6\u6b38\u54c8\u5475\u563f\u5440\u5450"
+)
+_ECHO_GUARD_SHORT_FILLER_MAX_CHARS = 4
 _ECHO_GUARD_LCS_THRESHOLD = 0.85
 _ECHO_GUARD_MAX_TEXTS = 8
 _PUBLIC_ERROR_MESSAGES = {
@@ -75,6 +78,12 @@ def _lcs_coverage(source: str, candidate: str) -> float:
                 current.append(max(previous[index], current[-1]))
         previous = current
     return previous[-1] / len(source)
+
+
+def _is_short_filler_text(text: str) -> bool:
+    return len(text) <= _ECHO_GUARD_SHORT_FILLER_MAX_CHARS and all(
+        char in _ECHO_GUARD_SHORT_FILLER_CHARS for char in text
+    )
 
 
 @dataclass(frozen=True)
@@ -117,6 +126,7 @@ class _VoiceJob:
     trace_id: str | None = None
     turn_id: str | None = None
     transcript: str | None = None
+    control_probe_result: ControlProbeResult | None = None
     wake_greeting: bool = False
     ready: asyncio.Event | None = None
 
@@ -322,6 +332,9 @@ class DeviceSession:
         if message_type == "wake_start":
             await self._handle_wake_start(payload)
             return True
+        if message_type == "turn_terminate":
+            await self._handle_turn_terminate(payload)
+            return True
         if message_type == "session_close":
             return await self._handle_session_close(payload)
         await self._send_error("unsupported_message_type", f"unsupported message type: {message_type}", trace_id=_trace_id(payload))
@@ -372,6 +385,80 @@ class DeviceSession:
             await self._send_error("server_busy", "server is busy", session_id=session_id, trace_id=trace_id)
             return
         await self._start_wake_greeting_turn(session_id=session_id, trace_id=trace_id)
+
+    async def _handle_turn_terminate(self, payload: dict[str, object]) -> None:
+        trace_id = _trace_id(payload)
+        active_session_id = self._active_session_id
+        if active_session_id is None:
+            await self._send_error("session_not_started", "session is not started", trace_id=trace_id)
+            return
+
+        try:
+            session_id = _required_str(payload, "session_id")
+            turn_id = _required_str(payload, "turn_id")
+            reason = _required_str(payload, "reason")
+        except ValueError as exc:
+            await self._send_error("invalid_turn_terminate", str(exc), session_id=active_session_id, trace_id=trace_id)
+            return
+
+        if session_id != active_session_id:
+            await self._send_error(
+                "session_id_mismatch",
+                "turn_terminate session_id does not match active session",
+                session_id=active_session_id,
+                turn_id=turn_id,
+                trace_id=trace_id,
+            )
+            return
+        if reason != "key_click":
+            await self._send_error(
+                "invalid_turn_terminate",
+                "turn_terminate reason must be key_click",
+                session_id=active_session_id,
+                turn_id=turn_id,
+                trace_id=trace_id,
+            )
+            return
+
+        active_turn_id = self._current_turn_id
+        if active_turn_id is None:
+            await self._send_turn_terminate_ack(
+                session_id=active_session_id,
+                turn_id=turn_id,
+                trace_id=trace_id,
+                accepted=False,
+                reason="no_active_turn",
+            )
+            return
+        if turn_id != active_turn_id:
+            await self._send_turn_terminate_ack(
+                session_id=active_session_id,
+                turn_id=turn_id,
+                trace_id=trace_id,
+                accepted=False,
+                reason="turn_mismatch",
+            )
+            return
+
+        _LOG.info(
+            "turn terminate accepted session=%s turn=%s reason=%s",
+            active_session_id,
+            turn_id,
+            reason,
+        )
+        stream = self._detach_active_audio_stream()
+        self._cancel_voice_job_without_wait()
+        self._clear_output_context()
+        self._restart_session_idle_timer()
+        await self._send_turn_terminate_ack(
+            session_id=active_session_id,
+            turn_id=turn_id,
+            trace_id=trace_id,
+            accepted=True,
+            reason=reason,
+        )
+        if stream is not None:
+            asyncio.create_task(self._close_audio_stream(stream))
 
     async def _handle_session_close(self, payload: dict[str, object]) -> bool:
         trace_id = _trace_id(payload)
@@ -600,27 +687,47 @@ class DeviceSession:
 
     async def _handle_final_transcript(self, metadata: StreamingAsrMetadata, transcript: str) -> None:
         """流式 ASR final 到达后，按当前忙闲状态决定进入 Agent 还是只做打断判定。"""
-        route = route_pre_agent_text(transcript)
-        if route.should_call_agent:
-            ignore_reason = self._echo_guard_ignore_reason(transcript)
+        user_text = transcript.strip()
+        if not user_text:
+            return
+        turn_id = new_turn_id()
+        probe_result = await self._classify_control_intent(
+            user_text,
+            turn_id=turn_id,
+            trace_id=metadata.trace_id,
+        )
+        if probe_result is None or probe_result.route != "control":
+            ignore_reason = self._echo_guard_ignore_reason(user_text)
             if ignore_reason is not None:
                 _LOG.info(
                     "echo guard ignored transcript session=%s reason=%s text=%s",
                     metadata.session_id,
                     ignore_reason,
-                    transcript,
+                    user_text,
                 )
                 return
-        await self._start_ai_turn(metadata, transcript)
+        await self._start_ai_turn(metadata, user_text, turn_id=turn_id, control_probe_result=probe_result)
 
-    async def _start_ai_turn(self, metadata: StreamingAsrMetadata, transcript: str) -> None:
+    async def _start_ai_turn(
+        self,
+        metadata: StreamingAsrMetadata,
+        transcript: str,
+        *,
+        turn_id: str,
+        control_probe_result: ControlProbeResult | None,
+    ) -> None:
         if self._is_voice_busy():
             await self._cancel_voice_job()
-        turn_id = new_turn_id()
         ready = asyncio.Event()
         try:
             self._voice_jobs.put_nowait(
-                _VoiceJob(turn_id=turn_id, trace_id=metadata.trace_id, transcript=transcript, ready=ready)
+                _VoiceJob(
+                    turn_id=turn_id,
+                    trace_id=metadata.trace_id,
+                    transcript=transcript,
+                    control_probe_result=control_probe_result,
+                    ready=ready,
+                )
             )
         except asyncio.QueueFull:
             await self._send_error("server_busy", "server is busy", trace_id=metadata.trace_id)
@@ -693,6 +800,28 @@ class DeviceSession:
         self._voice_busy = False
         self._current_turn_id = None
         self._start_voice_worker()
+
+    def _cancel_voice_job_without_wait(self) -> None:
+        """KEY 终止先断开 active turn；voice worker 取消收尾不阻塞 ACK。"""
+        self._cancel_voice_worker()
+        task = self._voice_worker_task
+        self._voice_busy = False
+        self._current_turn_id = None
+        if task is None or task.done():
+            self._start_voice_worker()
+            return
+        asyncio.create_task(self._restart_voice_worker_after_cancel(task))
+
+    async def _restart_voice_worker_after_cancel(self, task: asyncio.Task[None]) -> None:
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            _LOG.info("cancelled voice worker finished with error", exc_info=True)
+        finally:
+            if self._voice_worker_task is task and not self._closed and self.is_active:
+                self._start_voice_worker()
 
     def _discard_pending_voice_jobs(self) -> None:
         while not self._voice_jobs.empty():
@@ -808,12 +937,21 @@ class DeviceSession:
         await self._best_effort(self._transport.close())
 
     async def _drop_active_audio_stream(self, stream: _ActiveAudioStream | None = None) -> None:
-        active_stream = self._active_audio_stream
+        active_stream = self._detach_active_audio_stream(stream)
         if active_stream is None:
             return
+        await self._close_audio_stream(active_stream)
+
+    def _detach_active_audio_stream(self, stream: _ActiveAudioStream | None = None) -> _ActiveAudioStream | None:
+        active_stream = self._active_audio_stream
+        if active_stream is None:
+            return None
         if stream is not None and active_stream is not stream:
-            return
+            return None
         self._active_audio_stream = None
+        return active_stream
+
+    async def _close_audio_stream(self, active_stream: _ActiveAudioStream) -> None:
         await self._best_effort(active_stream.asr_session.close())
         await self._best_effort(active_stream.input_enhancer.close())
         with suppress(Exception):
@@ -891,6 +1029,7 @@ class DeviceSession:
                         transcript=job.transcript,
                         turn_id=job.turn_id,
                         trace_id=job.trace_id,
+                        control_probe_result=job.control_probe_result,
                     )
                 elif job.wake_greeting and job.turn_id is not None:
                     await self._run_wake_greeting_turn(
@@ -918,29 +1057,20 @@ class DeviceSession:
         trace_id: str | None,
         turn_started: float,
         source: str,
+        control_probe_result: ControlProbeResult | None,
     ) -> None:
-        # 阶段 1：ASR final 文本先做本地控制词路由，控制类文本不进入 Agent/TTS。
-        route = route_pre_agent_text(transcript)
+        # 阶段 1：ASR final 文本统一进入控制意图分类器；控制类文本不进入 Agent/TTS。
+        user_text = transcript.strip()
         _LOG.info(
-            "%s turn route turn_id=%s agent_session_key=%s route_ms=%s should_call_agent=%s intent=%s reason=%s user_text=%s",
+            "%s turn route start turn_id=%s agent_session_key=%s route_ms=%s user_text=%s",
             source,
             turn_id,
             self._agent_session_key,
             _elapsed_ms(turn_started),
-            route.should_call_agent,
-            route.intent_type,
-            route.reason,
-            route.user_text,
+            user_text,
         )
-        if not route.should_call_agent:
-            await self._execute_local_route_control(route, turn_id=turn_id, trace_id=trace_id, turn_started=turn_started)
-            return
 
-        probe_result = await self._classify_control_intent_if_needed(
-            route.user_text,
-            turn_id=turn_id,
-            trace_id=trace_id,
-        )
+        probe_result = control_probe_result
         if probe_result is not None and probe_result.route == "control" and probe_result.control_id is not None:
             await self._execute_control_intent(
                 probe_result.control_id,
@@ -975,15 +1105,15 @@ class DeviceSession:
             agent_session_key=self._agent_session_key or "",
             turn_id=turn_id,
             trace_id=trace_id,
-            user_text=route.user_text,
+            user_text=user_text,
             kind="reply",
-            agent_hint=route.agent_hint,
+            agent_hint=None,
             send_chunk=send_chunk,
             send_reply_text=send_reply_text,
         )
         await self._send_turn_done_if_active(turn_id, trace_id, turn_started)
 
-    async def _classify_control_intent_if_needed(
+    async def _classify_control_intent(
         self,
         user_text: str,
         *,
@@ -991,8 +1121,6 @@ class DeviceSession:
         trace_id: str | None,
     ) -> ControlProbeResult | None:
         if self._control_intent_classifier is None:
-            return None
-        if not should_probe_control_intent(user_text):
             return None
         session_id = self._active_session_id
         if session_id is None:
@@ -1008,23 +1136,8 @@ class DeviceSession:
         except asyncio.CancelledError:
             raise
         except Exception:
-            _LOG.info("control probe fallback: classifier_error turn_id=%s", turn_id)
+            _LOG.info("control classifier degraded: classifier_error turn_id=%s", turn_id)
             return ControlProbeResult(route="normal", control_id=None, text=None, reason="classifier_error")
-
-    async def _execute_local_route_control(
-        self,
-        route: PreAgentRouteResult,
-        *,
-        turn_id: str,
-        trace_id: str | None,
-        turn_started: float,
-    ) -> None:
-        await self._execute_control_intent(
-            _control_id_from_route(route),
-            turn_id=turn_id,
-            trace_id=trace_id,
-            turn_started=turn_started,
-        )
 
     async def _execute_control_intent(
         self,
@@ -1045,7 +1158,14 @@ class DeviceSession:
             return
         await self._send_turn_done_if_active(turn_id, trace_id, turn_started)
 
-    async def _run_stream_transcript_turn(self, *, transcript: str, turn_id: str, trace_id: str | None) -> None:
+    async def _run_stream_transcript_turn(
+        self,
+        *,
+        transcript: str,
+        turn_id: str,
+        trace_id: str | None,
+        control_probe_result: ControlProbeResult | None,
+    ) -> None:
         turn_started = time.monotonic()
         try:
             await self._run_transcript_turn(
@@ -1054,6 +1174,7 @@ class DeviceSession:
                 trace_id=trace_id,
                 turn_started=turn_started,
                 source="stream",
+                control_probe_result=control_probe_result,
             )
         except PipelineError as exc:
             if exc.code == "turn_cancelled" and (self._closed or not self._is_current_turn(turn_id)):
@@ -1120,6 +1241,8 @@ class DeviceSession:
             return "empty_text"
         if len(normalized) <= _ECHO_GUARD_SHORT_TEXT_CHARS:
             return f"short_text:{len(normalized)}"
+        if _is_short_filler_text(normalized):
+            return f"short_filler:{len(normalized)}"
 
         candidates = self._recent_output_candidates(now)
         if not candidates:
@@ -1292,6 +1415,26 @@ class DeviceSession:
             }
         )
 
+    async def _send_turn_terminate_ack(
+        self,
+        *,
+        session_id: str,
+        turn_id: str,
+        trace_id: str | None,
+        accepted: bool,
+        reason: str,
+    ) -> None:
+        await self._send_json(
+            {
+                "type": "turn_terminate_ack",
+                "session_id": session_id,
+                "turn_id": turn_id,
+                "trace_id": trace_id,
+                "accepted": accepted,
+                "reason": reason,
+            }
+        )
+
     async def _send_error(
         self,
         code: str,
@@ -1383,16 +1526,6 @@ def _error_scope(code: str) -> str:
     if code == "turn_not_found":
         return "turn"
     return "session"
-
-
-def _control_id_from_route(route: PreAgentRouteResult) -> str:
-    if route.intent_type == "end_session":
-        return "end_session"
-    if route.intent_type == "stop":
-        return "stop_output"
-    if route.intent_type == "device_action" and route.device_action_hint is not None:
-        return route.device_action_hint
-    return route.intent_type
 
 
 def _session_close_reason(reason: str) -> str:

@@ -1,6 +1,6 @@
 # Provider 说明
 
-Cloud 通过 ASR、Agent、TTS provider 完成语音会话，但 provider 协议不暴露给设备。设备只看到 `ai-session-ws/1` 的 `turn_new/output_text/binary/turn_done/error/session_close`。
+Cloud 通过 ASR、Agent、TTS provider 完成语音会话，但 provider 协议不暴露给设备。设备只看到 `ai-session-ws/1` 的 `turn_new/output_text/binary/turn_terminate_ack/turn_done/error/session_close`。
 
 ## ASR
 
@@ -28,7 +28,7 @@ TTS 主路径使用 `TtsClient.synthesize()` 为每个 Agent 分句输出 provid
 
 当前对外边界：
 
-- `VoicePipeline` 按 Agent delta 切出 `5~25` 字短句，并提前提交后续短句的非流式 TTS task。
+- `VoicePipeline` 按 Agent delta 切出 `10~25` 字短句，允许 `，` 和 `,` 作为自然停顿断句，并提前提交后续短句的非流式 TTS task。
 - `VoicePipeline` 仍按 `chunk_index` 顺序下发，后句允许提前合成但不能乱序播放。
 - `DeviceSession` 将文本下发为 `output_text`，文本仍在该句首段 PCM 前发送。
 - PCM 以独立 binary frame 下发。

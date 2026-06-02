@@ -5,7 +5,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cloud_new.app import DeviceAudioConfig, DeviceAudioStreamConfig, DeviceSession, Gateway
-from cloud_new.app.factory import create_device_session_factory, create_gateway, create_gateway_from_config_files
+from cloud_new.app.factory import (
+    _create_control_intent_classifier,
+    create_device_session_factory,
+    create_gateway,
+    create_gateway_from_config_files,
+)
 from cloud_new.clients.asr_client import AsrClientConfig
 from cloud_new.pipeline import VoicePipelineConfig
 
@@ -48,10 +53,36 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(first._pipeline._agent_client, agent_client)
         self.assertIs(first._pipeline._tts_client, tts_client)
         self.assertIs(first._control_intent_classifier._llm_client, llm_client)
+        self.assertEqual(first._control_intent_classifier._confidence_threshold, 0.75)
+        self.assertFalse(first._control_intent_classifier._fallback_llm)
         self.assertEqual(first.audio_config.input.format, "pcm_s16le")
         self.assertEqual(second.audio_config.input.format, "wav")
         self.assertEqual(second._pipeline._config.target_sample_rate, 24000)
         self.assertEqual(second._pipeline._config.target_gain_db, 6)
+
+    async def test_control_classifier_defaults_to_local_threshold_without_llm_fallback(self) -> None:
+        with patch.dict("os.environ", {}, clear=True):
+            classifier = _create_control_intent_classifier(object())
+
+        self.assertIsNotNone(classifier)
+        self.assertIsNotNone(classifier._local_provider)
+        self.assertEqual(classifier._confidence_threshold, 0.75)
+        self.assertFalse(classifier._fallback_llm)
+
+    async def test_control_classifier_env_can_explicitly_enable_llm_fallback(self) -> None:
+        with patch.dict(
+            "os.environ",
+            {
+                "PIXEL_SOUL_LOCAL_CLASSIFIER_CONFIDENCE_THRESHOLD": "0.60",
+                "PIXEL_SOUL_LOCAL_CLASSIFIER_FALLBACK_LLM": "true",
+            },
+            clear=True,
+        ):
+            classifier = _create_control_intent_classifier(object())
+
+        self.assertIsNotNone(classifier)
+        self.assertEqual(classifier._confidence_threshold, 0.60)
+        self.assertTrue(classifier._fallback_llm)
 
     async def test_create_gateway_handles_session_start_with_factory_session(self) -> None:
         gateway = create_gateway(asr_client=object(), agent_client=object(), tts_client=object(), idle_timeout_s=0.01)
@@ -67,12 +98,13 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_gateway_start_runs_startup_hooks_once(self) -> None:
         calls: list[str] = []
-        gateway = create_gateway(
-            asr_client=object(),
-            agent_client=object(),
-            tts_client=object(),
-            startup_hooks=[lambda: calls.append("started")],
-        )
+        with patch.dict("os.environ", {"PIXEL_SOUL_CONTROL_CLASSIFIER_PROVIDER": "off"}):
+            gateway = create_gateway(
+                asr_client=object(),
+                agent_client=object(),
+                tts_client=object(),
+                startup_hooks=[lambda: calls.append("started")],
+            )
 
         await gateway.start()
         await gateway.start()
@@ -82,12 +114,22 @@ class AppFactoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_create_gateway_startup_hooks_include_agent_and_tts_clients(self) -> None:
         agent_client = StartableClient("agent")
         tts_client = StartableClient("tts")
-        gateway = create_gateway(asr_client=object(), agent_client=agent_client, tts_client=tts_client)
+        with patch.dict("os.environ", {"PIXEL_SOUL_CONTROL_CLASSIFIER_PROVIDER": "off"}):
+            gateway = create_gateway(asr_client=object(), agent_client=agent_client, tts_client=tts_client)
 
         await gateway.start()
 
         self.assertEqual(agent_client.calls, ["agent"])
         self.assertEqual(tts_client.calls, ["tts"])
+
+    async def test_create_gateway_startup_hooks_include_control_classifier(self) -> None:
+        classifier = StartableClient("classifier")
+        with patch("cloud_new.app.factory._create_control_intent_classifier", return_value=classifier):
+            gateway = create_gateway(asr_client=object(), agent_client=object(), tts_client=object())
+
+        await gateway.start()
+
+        self.assertEqual(classifier.calls, ["classifier"])
 
     async def test_create_gateway_defaults_idle_timeout_to_45_seconds(self) -> None:
         gateway = create_gateway(asr_client=object(), agent_client=object(), tts_client=object())

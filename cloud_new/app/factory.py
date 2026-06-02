@@ -30,10 +30,12 @@ from cloud_new.clients.llm_client import LlmClient, create_llm_client, create_ll
 from cloud_new.clients.llm_client.config import CONFIG_ENV as LLM_CONFIG_ENV
 from cloud_new.clients.tts_client import TtsClient, create_tts_client_from_config_file
 from cloud_new.pipeline.control_intent_classifier import ControlIntentClassifier
+from cloud_new.pipeline.local_control_intent_classifier import LocalMiniLmControlIntentClassifier
 from cloud_new.pipeline import PipelineError, VoicePipeline, VoicePipelineConfig
 
 
 _DEFAULT_GATEWAY_IDLE_TIMEOUT_S = 45.0
+_UNSET_CONTROL_INTENT_CLASSIFIER = object()
 
 
 class _UnsetIdleTimeout:
@@ -51,9 +53,11 @@ def create_device_session_factory(
     llm_client: LlmClient | None = None,
     pipeline_config: VoicePipelineConfig | None = None,
     streaming_asr_factory: StreamingAsrSessionFactory | None = None,
+    control_intent_classifier: ControlIntentClassifier | None | object = _UNSET_CONTROL_INTENT_CLASSIFIER,
 ) -> DeviceSessionFactory:
     """创建 Gateway 需要的 session factory；每个设备连接独立 VoicePipeline。"""
-    control_intent_classifier = ControlIntentClassifier(llm_client=llm_client) if llm_client is not None else None
+    if control_intent_classifier is _UNSET_CONTROL_INTENT_CLASSIFIER:
+        control_intent_classifier = _create_control_intent_classifier(llm_client)
 
     def factory(
         *,
@@ -108,17 +112,20 @@ def create_gateway(
     idle_timeout_s: float | None | _UnsetIdleTimeout = _UNSET_IDLE_TIMEOUT,
     startup_hooks: list[StartupHook] | None = None,
 ) -> Gateway:
+    resolved_llm_client = llm_client or create_llm_client()
+    control_intent_classifier = _create_control_intent_classifier(resolved_llm_client)
     return Gateway(
         device_session_factory=create_device_session_factory(
             asr_client=asr_client,
             agent_client=agent_client,
             tts_client=tts_client,
-            llm_client=llm_client or create_llm_client(),
+            llm_client=resolved_llm_client,
             pipeline_config=pipeline_config,
             streaming_asr_factory=streaming_asr_factory,
+            control_intent_classifier=control_intent_classifier,
         ),
         idle_timeout_s=_resolve_idle_timeout(idle_timeout_s),
-        startup_hooks=[*_client_startup_hooks(agent_client, tts_client), *(startup_hooks or [])],
+        startup_hooks=[*_client_startup_hooks(agent_client, tts_client, control_intent_classifier), *(startup_hooks or [])],
     )
 
 
@@ -171,6 +178,41 @@ def _client_startup_hooks(*clients: object) -> list[StartupHook]:
         if callable(starter):
             hooks.append(starter)
     return hooks
+
+
+def _create_control_intent_classifier(llm_client: LlmClient | None) -> ControlIntentClassifier | None:
+    if llm_client is None:
+        return None
+    provider = os.environ.get("PIXEL_SOUL_CONTROL_CLASSIFIER_PROVIDER", "local_minilm").strip().lower()
+    if provider in {"", "off", "none", "false", "0"}:
+        return None
+    if provider in {"llm", "llm_client", "remote_llm"}:
+        return ControlIntentClassifier(llm_client=llm_client)
+    if provider in {"local_minilm", "minilm", "local"}:
+        return ControlIntentClassifier(
+            llm_client=llm_client,
+            local_provider=LocalMiniLmControlIntentClassifier.from_env(),
+            confidence_threshold=_env_float("PIXEL_SOUL_LOCAL_CLASSIFIER_CONFIDENCE_THRESHOLD", 0.75),
+            fallback_llm=_env_enabled_default("PIXEL_SOUL_LOCAL_CLASSIFIER_FALLBACK_LLM", False),
+        )
+    return ControlIntentClassifier(llm_client=llm_client)
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _env_enabled_default(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _create_streaming_asr_factory_from_config_file(path: str | Path | None) -> StreamingAsrSessionFactory | None:

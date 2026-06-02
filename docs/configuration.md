@@ -21,7 +21,7 @@ session active 后，binary input audio 按协商的 input config 解释；下�
 
 ## Input Audio Enhancer
 
-生产工厂默认在 `binary PCM receive -> ASR` 之间启用输入音频增强。当前实现使用一个持久 FFmpeg 子进程处理 `pcm_s16le / mono / 16-bit` 流式 PCM，不按 chunk 重启 FFmpeg；Cloud 默认不再启用 server-side VAD，设备侧 VAD 停止上行 PCM 后，由 200ms audio gap 触发 ASR final。
+生产工厂默认在 `binary PCM receive -> ASR` 之间启用输入音频增强。当前实现使用一个持久 FFmpeg 子进程处理 `pcm_s16le / mono / 16-bit` 流式 PCM，不按 chunk 重启 FFmpeg；Cloud 默认不再启用 server-side VAD，设备侧 VAD 停止上行 PCM 后，由 100ms audio gap 触发 ASR final。
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
@@ -37,13 +37,14 @@ session active 后，binary input audio 按协商的 input config 解释；下�
 | 配置 | 默认 | 对外 reason |
 |---|---|---|
 | `CLOUD_NEW_IDLE_TIMEOUT_S` | `45.0` | 统一 session idle timeout，对外 reason 为 `input_audio_idle_timeout` |
-| DeviceSession input audio gap final timeout | `0.2` | 上行 PCM 断流后触发 ASR `finish(reason="input_audio_gap_timeout")`，不直接关闭 session |
+| DeviceSession input audio gap final timeout | `0.1` | 上行 PCM 断流后触发 ASR `finish(reason="input_audio_gap_timeout")`，不直接关闭 session |
+| DeviceSession output hard-mute window | `1.5` | output 首次下发后的上行 PCM 丢弃窗口，不对外发送 reason |
 
 `CLOUD_NEW_IDLE_TIMEOUT_S=0/none/off/false` 可关闭 input idle timeout。
 
 ## LLM client
 
-`ControlIntentClassifier` 使用独立的 `clients.llm_client` 配置，不发送正常 Agent 的 session header，也不复用主 `agent_session_key`。
+`ControlIntentClassifier` 默认不再调用大模型分类。只有显式设置 `PIXEL_SOUL_CONTROL_CLASSIFIER_PROVIDER=llm`，或设置 `PIXEL_SOUL_LOCAL_CLASSIFIER_FALLBACK_LLM=true` 时，才会使用独立的 `clients.llm_client` 配置；该请求不发送正常 Agent 的 session header，也不复用主 `agent_session_key`。
 
 推荐部署方式：
 
@@ -70,7 +71,7 @@ session active 后，binary input audio 按协商的 input config 解释；下�
 }
 ```
 
-`false` 使用非流式 `qwen3_asr_wrapper:app`，Cloud 会缓存设备上行 PCM，并在 200ms 上行断流后一次性调用 ASR。`true` 使用 `qwen3_asr_streaming_wrapper:app`，Cloud 会为每个 input stream 创建 provider streaming session。当前本地联调默认建议 `false`，避免 Qwen3 streaming vLLM 常驻显存挤压 GPT-SoVITS TTS。
+`false` 使用非流式 `qwen3_asr_wrapper:app`，Cloud 会缓存设备上行 PCM，并在 100ms 上行断流后一次性调用 ASR。`true` 使用 `qwen3_asr_streaming_wrapper:app`，Cloud 会为每个 input stream 创建 provider streaming session。当前本地联调默认建议 `false`，避免 Qwen3 streaming vLLM 常驻显存挤压 GPT-SoVITS TTS。
 
 未配置 `streaming_enabled` 时，仍兼容旧环境变量 `PIXEL_SOUL_ASR_STREAMING=1`。
 
@@ -108,7 +109,7 @@ Agent 与 GPT-SoVITS TTS client 都支持后台保温。Gateway 启动时会收�
 | `PIXEL_SOUL_VAD_RMS_THRESHOLD` | `80` | RMS fallback 阈值；仅显式启用 `rms` 时生效 |
 | `PIXEL_SOUL_VAD_THRESHOLD` | `0.20` | Silero ONNX 语音概率阈值；仅显式启用 `silero` 时生效 |
 
-默认 `off` 时 Cloud 不主动用 VAD/RMS 切分语音，只在收到过 PCM 后检测 200ms 无新 PCM 并调用 ASR `finish(input_audio_gap_timeout)`。显式启用 endpoint detector 时，它也只判断音频边界，不判断唤醒词、业务意图或停止命令。
+默认 `off` 时 Cloud 不主动用 VAD/RMS 切分语音，只在收到过 PCM 后检测 100ms 无新 PCM 并调用 ASR `finish(input_audio_gap_timeout)`。显式启用 endpoint detector 时，它也只判断音频边界，不判断唤醒词、业务意图或停止命令。
 ## Local `.env`
 
 本地 Windows gateway 和 WSL provider 启动脚本会读取仓库根目录 `.env` 作为默认环境变量来源；已存在的进程环境变量优先级更高，脚本参数仍可覆盖对应启动参数。
@@ -119,10 +120,45 @@ Agent 与 GPT-SoVITS TTS client 都支持后台保温。Gateway 启动时会收�
 |---|---|---|
 | `CLOUD_NEW_PORT` | `8769` | Windows gateway WebSocket 端口 |
 | `PIXEL_SOUL_ASR_STREAMING` | 空 | 旧兼容开关；优先使用 `asr_client.config.json` 的 `streaming_enabled` |
-| `PIXEL_SOUL_VAD_PROVIDER` | `off` | 默认使用设备侧 VAD；Cloud 只靠 200ms 上行断流触发 ASR final |
+| `PIXEL_SOUL_VAD_PROVIDER` | `off` | 默认使用设备侧 VAD；Cloud 只靠 100ms 上行断流触发 ASR final |
 | `PIXEL_SOUL_VAD_MODEL_PATH` | `models/silero-vad-onnx/silero_vad.onnx` | 本地模型文件，相对仓库根目录 |
 | `PIXEL_SOUL_VAD_THRESHOLD` | `0.20` | Silero 语音概率阈值；仅显式启用 `silero` 时使用 |
 | `PIXEL_SOUL_VAD_MIN_SPEECH_MS` | `100` | 最短有效语音时长；仅显式启用 Cloud endpoint detector 时使用 |
 | `PIXEL_SOUL_VAD_MIN_SILENCE_MS` | `900` | endpoint 静音时长；仅显式启用 Cloud endpoint detector 时使用 |
 
 `.env`、`models/` 和真实 provider key 均为本地文件，不提交到仓库。
+
+## Local Control Intent Classifier
+
+ASR final 文本现在统一先经过控制意图分类器，不再使用 `pre_agent_router` 的 exact/trigger 路由。默认 provider 是本地 MiniLM：
+
+```text
+sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+```
+
+顶层 intent 固定为 `normal`、`stop_output`、`end_session`、`control`。`control` 需要额外带 `control_action`，当前支持 `volume_up`、`volume_down`、`pause`、`next`、`previous`。
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `PIXEL_SOUL_CONTROL_CLASSIFIER_PROVIDER` | `local_minilm` | 可选 `local_minilm`、`llm`、`off` |
+| `PIXEL_SOUL_LOCAL_CLASSIFIER_MODEL` | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Encoder 模型 |
+| `PIXEL_SOUL_LOCAL_CLASSIFIER_CACHE_DIR` | `deploy/local/models/hf` | Hugging Face 本地缓存 |
+| `PIXEL_SOUL_LOCAL_CLASSIFIER_ARTIFACT` | `deploy/local/models/control_intent_minilm.joblib` | 训练后的分类头 |
+| `PIXEL_SOUL_LOCAL_CLASSIFIER_DEVICE` | `auto` | 可选 `auto`、`cpu`、`cuda` |
+| `PIXEL_SOUL_LOCAL_CLASSIFIER_CONFIDENCE_THRESHOLD` | `0.75` | 低于阈值时直接视为 `normal`，交给 Agent |
+| `PIXEL_SOUL_LOCAL_CLASSIFIER_FALLBACK_LLM` | `false` | 本地低置信或模型错误时是否兜底到 `LLM_CLIENT`；默认关闭以避免高延迟 |
+
+模型文件需要预先下载；`model.safetensors` 约 `471MB`，建议给缓存目录预留 `600MB~1GB`。国内下载可临时设置：
+
+```powershell
+$env:HF_ENDPOINT="https://hf-mirror.com"
+```
+
+下载、训练、基准：
+
+```powershell
+python -m pip install -r requirements-local-classifier.txt
+python -m cloud_new.scripts.download_local_classifier_model
+python -m cloud_new.scripts.train_local_control_classifier
+python -m cloud_new.scripts.benchmark_local_control_classifier
+```

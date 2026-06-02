@@ -17,8 +17,8 @@ Provider 也支持独立起停，便于只重启某个模型服务而不影响�
 bash cloud_new/scripts/start_qwen3_asr_api.sh
 bash cloud_new/scripts/stop_qwen3_asr_api.sh
 
-bash cloud_new/scripts/start_hermes_gateway.sh
-bash cloud_new/scripts/stop_hermes_gateway.sh
+powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\start_pi_agent_gateway.ps1
+powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\stop_pi_agent_gateway.ps1
 
 bash cloud_new/scripts/start_gpt_sovits_api.sh
 bash cloud_new/scripts/stop_gpt_sovits_api.sh
@@ -35,7 +35,7 @@ bash cloud_new/scripts/stop_gpt_sovits_api.sh
 | `PIXEL_SOUL_ASR_STREAMING` | `0` | 旧兼容开关；优先使用 `asr_client.config.json` 的 `streaming_enabled` |
 | `PIXEL_SOUL_TTS_PORT` | `9880` | GPT-SoVITS API 端口 |
 | `PIXEL_SOUL_LOCAL_AGENT_PROVIDER` | `mock` | 本地默认 Agent provider |
-| `PIXEL_SOUL_VAD_PROVIDER` | `off` | Cloud 默认不启用 server-side VAD；设备侧 VAD 断流后由 200ms gap 触发 ASR final |
+| `PIXEL_SOUL_VAD_PROVIDER` | `off` | Cloud 默认不启用 server-side VAD；设备侧 VAD 断流后由 100ms gap 触发 ASR final |
 | `PIXEL_SOUL_SMOKE_ENDPOINT_SILENCE_MS` | `1200` | 历史 smoke 尾静音配置；当前主路径更依赖停止上行 PCM 触发 gap final |
 
 ## Smoke 覆盖
@@ -50,7 +50,7 @@ bash cloud_new/scripts/stop_gpt_sovits_api.sh
 session_start
   -> session_start_ack
   -> binary input audio
-  -> 200ms input audio gap
+  -> 100ms input audio gap
   -> turn_new
   -> output_text
   -> binary output audio
@@ -76,7 +76,7 @@ export PIXEL_SOUL_TTS_SMOKE_TEXT=你好
 
 - Windows gateway: `cloud_new/scripts/start_gateway_windows.ps1`
 - WSL ASR: `cloud_new/scripts/start_qwen3_asr_api.sh`
-- WSL Agent Hermes: `cloud_new/scripts/start_hermes_gateway.sh`
+- Windows pi-agent gateway: `cloud_new/scripts/start_pi_agent_gateway.ps1`
 - WSL TTS: `cloud_new/scripts/start_gpt_sovits_api.sh`
 
 这些脚本都会读取仓库根目录 `.env`。默认 `.env` 中使用：

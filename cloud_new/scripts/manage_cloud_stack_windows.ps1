@@ -13,6 +13,7 @@ param(
     [string]$AgentConfig = "",
     [string]$RuntimeDir = "",
     [switch]$StartPiAgent,
+    [switch]$StartHermes,
     [switch]$SkipPiAgent,
     [switch]$SkipHermes,
     [switch]$SkipGateway,
@@ -64,12 +65,12 @@ function Start-Stack {
     }
 
     Invoke-WslServiceScript "start_qwen3_asr_api.sh"
-    if (-not $SkipHermes) {
+    if ($StartHermes -and -not $SkipHermes) {
         Invoke-WslServiceScript "start_hermes_gateway.sh"
     }
     Invoke-WslServiceScript "start_gpt_sovits_api.sh"
 
-    if ($StartPiAgent -and -not $SkipPiAgent) {
+    if (-not $SkipPiAgent) {
         Write-Host "pi-agent gateway start: port=$PiAgentPort"
         $piArgs = @("-ExecutionPolicy", "Bypass", "-File", (Join-Path $ScriptDir "start_pi_agent_gateway.ps1"), "-Port", "$PiAgentPort", "-RuntimeDir", $RuntimeDir)
         if ($PiAgentProfile) {
