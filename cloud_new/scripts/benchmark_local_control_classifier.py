@@ -8,7 +8,8 @@ from pathlib import Path
 from cloud_new.pipeline.local_control_intent_classifier import (
     DEFAULT_LOCAL_CLASSIFIER_ARTIFACT,
     DEFAULT_LOCAL_CLASSIFIER_CACHE_DIR,
-    DEFAULT_LOCAL_CLASSIFIER_MODEL,
+    DEFAULT_LOCAL_CLASSIFIER_MODEL_PATH,
+    DEFAULT_LOCAL_CLASSIFIER_REMOTE_MODEL,
     LocalMiniLmClassifierConfig,
     LocalMiniLmControlIntentClassifier,
 )
@@ -18,19 +19,25 @@ from cloud_new.scripts.train_local_control_classifier import DEFAULT_DATASET
 def main() -> None:
     parser = argparse.ArgumentParser(description="Benchmark local MiniLM control intent classifier latency and accuracy.")
     parser.add_argument("--dataset", default=DEFAULT_DATASET)
-    parser.add_argument("--model", default=DEFAULT_LOCAL_CLASSIFIER_MODEL)
+    parser.add_argument("--model", dest="remote_model", default=DEFAULT_LOCAL_CLASSIFIER_REMOTE_MODEL)
+    parser.add_argument("--remote-model", dest="remote_model", default=DEFAULT_LOCAL_CLASSIFIER_REMOTE_MODEL)
+    parser.add_argument("--model-path", default=DEFAULT_LOCAL_CLASSIFIER_MODEL_PATH)
     parser.add_argument("--cache-dir", default=DEFAULT_LOCAL_CLASSIFIER_CACHE_DIR)
     parser.add_argument("--artifact", default=DEFAULT_LOCAL_CLASSIFIER_ARTIFACT)
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
+    parser.add_argument("--allow-download", action="store_true")
     args = parser.parse_args()
 
     samples = _load_dataset(Path(args.dataset))
     classifier = LocalMiniLmControlIntentClassifier(
         LocalMiniLmClassifierConfig(
-            model_name=args.model,
+            model_name=args.remote_model,
+            model_path=args.model_path or None,
+            remote_model=args.remote_model,
             cache_dir=args.cache_dir,
             artifact_path=args.artifact,
             device=args.device,
+            allow_download=args.allow_download,
         )
     )
 

@@ -23,6 +23,16 @@ Linux / WSL 主路径：
 ./scripts/run_local_stack.sh
 ```
 
+Current recommended Windows + WSL one-command path:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_windows.ps1 -Action start
+powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_windows.ps1 -Action verify
+powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_windows.ps1 -Action stop
+```
+
+Default real-device ports: Qwen3 ASR `8001`, pi-agent `8787`, GPT-SoVITS `9880`, Windows gateway `8769`.
+
 该命令会依次执行 bootstrap、start 和 smoke。默认目录为 `$PIXEL_SOUL_AI_HOME`，未设置时使用 `/root/ai/servers`。
 
 也可以手动分步执行：

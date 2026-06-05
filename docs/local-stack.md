@@ -79,6 +79,16 @@ export PIXEL_SOUL_TTS_SMOKE_TEXT=你好
 - Windows pi-agent gateway: `cloud_new/scripts/start_pi_agent_gateway.ps1`
 - WSL TTS: `cloud_new/scripts/start_gpt_sovits_api.sh`
 
+Recommended one-command entry:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_windows.ps1 -Action start
+powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_windows.ps1 -Action verify
+powershell -ExecutionPolicy Bypass -File .\cloud_new\scripts\manage_cloud_stack_windows.ps1 -Action stop
+```
+
+Default ports: Qwen3 ASR `8001`, pi-agent `8787`, GPT-SoVITS `9880`, Windows gateway `8769`.
+
 这些脚本都会读取仓库根目录 `.env`。默认 `.env` 中使用：
 
 ```text

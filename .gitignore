@@ -27,7 +27,8 @@ cloud_new/clients/tts_client/voice/*liangzi*
 # Local no-Docker generated files
 deploy/local/config/
 deploy/local/logs/
-deploy/local/models/
+deploy/local/models/*
+!deploy/local/models/control_intent_minilm.joblib
 deploy/local/run/
 deploy/local/local_stack.env
 local_providers/
@@ -38,3 +39,7 @@ GPT-SoVITS/
 # Local model weights
 cloud_new/clients/models/
 models/
+
+# Keep the tiny trained control-intent head in git; keep large encoder caches ignored.
+!deploy/local/models/
+!deploy/local/models/control_intent_minilm.joblib

@@ -40,6 +40,18 @@ deploy/local/models/hf
 deploy/local/models/control_intent_minilm.joblib
 ```
 
+Default local classifier configuration:
+
+```text
+PIXEL_SOUL_LOCAL_CLASSIFIER_MODEL_PATH=deploy/local/models/hf/models--sentence-transformers--paraphrase-multilingual-MiniLM-L12-v2/snapshots/e8f8c211226b894fcb81acc59f3b34ba3efd5f42
+PIXEL_SOUL_LOCAL_CLASSIFIER_REMOTE_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+PIXEL_SOUL_LOCAL_CLASSIFIER_ALLOW_DOWNLOAD=false
+PIXEL_SOUL_LOCAL_CLASSIFIER_ARTIFACT=deploy/local/models/control_intent_minilm.joblib
+PIXEL_SOUL_LOCAL_CLASSIFIER_DEVICE=cpu
+```
+
+`control_intent_minilm.joblib` is small and tracked. The HuggingFace encoder cache stays local and ignored.
+
 这些文件不提交到仓库。若 GPU 显存影响 GPT-SoVITS，可设置：
 
 ```text

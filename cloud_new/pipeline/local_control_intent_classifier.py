@@ -11,6 +11,10 @@ from cloud_new.pipeline.control_intent_classifier import ControlProbeResult, res
 
 DEFAULT_LOCAL_CLASSIFIER_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 DEFAULT_LOCAL_CLASSIFIER_REMOTE_MODEL = DEFAULT_LOCAL_CLASSIFIER_MODEL
+DEFAULT_LOCAL_CLASSIFIER_MODEL_PATH = (
+    "deploy/local/models/hf/models--sentence-transformers--paraphrase-multilingual-MiniLM-L12-v2/"
+    "snapshots/e8f8c211226b894fcb81acc59f3b34ba3efd5f42"
+)
 DEFAULT_LOCAL_CLASSIFIER_CACHE_DIR = "deploy/local/models/hf"
 DEFAULT_LOCAL_CLASSIFIER_ARTIFACT = "deploy/local/models/control_intent_minilm.joblib"
 _LOG = logging.getLogger(__name__)
@@ -26,7 +30,7 @@ class LocalMiniLmClassifierConfig:
     cache_dir: str | None = DEFAULT_LOCAL_CLASSIFIER_CACHE_DIR
     artifact_path: str = DEFAULT_LOCAL_CLASSIFIER_ARTIFACT
     device: str = "auto"
-    model_path: str | None = None
+    model_path: str | None = DEFAULT_LOCAL_CLASSIFIER_MODEL_PATH
     remote_model: str | None = None
     allow_download: bool = False
 
@@ -53,7 +57,7 @@ class LocalMiniLmControlIntentClassifier:
                 cache_dir=os.environ.get("PIXEL_SOUL_LOCAL_CLASSIFIER_CACHE_DIR", DEFAULT_LOCAL_CLASSIFIER_CACHE_DIR),
                 artifact_path=os.environ.get("PIXEL_SOUL_LOCAL_CLASSIFIER_ARTIFACT", DEFAULT_LOCAL_CLASSIFIER_ARTIFACT),
                 device=os.environ.get("PIXEL_SOUL_LOCAL_CLASSIFIER_DEVICE", "auto"),
-                model_path=os.environ.get("PIXEL_SOUL_LOCAL_CLASSIFIER_MODEL_PATH") or None,
+                model_path=os.environ.get("PIXEL_SOUL_LOCAL_CLASSIFIER_MODEL_PATH") or DEFAULT_LOCAL_CLASSIFIER_MODEL_PATH,
                 remote_model=remote_model,
                 allow_download=_env_enabled("PIXEL_SOUL_LOCAL_CLASSIFIER_ALLOW_DOWNLOAD"),
             )

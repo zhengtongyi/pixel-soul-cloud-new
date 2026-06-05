@@ -168,3 +168,15 @@ python -m cloud_new.scripts.download_local_classifier_model
 python -m cloud_new.scripts.train_local_control_classifier
 python -m cloud_new.scripts.benchmark_local_control_classifier
 ```
+
+Local-first classifier runtime variables:
+
+```text
+PIXEL_SOUL_LOCAL_CLASSIFIER_MODEL_PATH=deploy/local/models/hf/models--sentence-transformers--paraphrase-multilingual-MiniLM-L12-v2/snapshots/e8f8c211226b894fcb81acc59f3b34ba3efd5f42
+PIXEL_SOUL_LOCAL_CLASSIFIER_REMOTE_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+PIXEL_SOUL_LOCAL_CLASSIFIER_ALLOW_DOWNLOAD=false
+PIXEL_SOUL_LOCAL_CLASSIFIER_ARTIFACT=deploy/local/models/control_intent_minilm.joblib
+PIXEL_SOUL_LOCAL_CLASSIFIER_DEVICE=cpu
+```
+
+Only set `PIXEL_SOUL_LOCAL_CLASSIFIER_ALLOW_DOWNLOAD=true` when bootstrapping or repairing the local encoder cache.
