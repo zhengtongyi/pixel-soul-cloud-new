@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,8 +10,10 @@ from cloud_new.pipeline.control_intent_classifier import ControlProbeResult, res
 
 
 DEFAULT_LOCAL_CLASSIFIER_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+DEFAULT_LOCAL_CLASSIFIER_REMOTE_MODEL = DEFAULT_LOCAL_CLASSIFIER_MODEL
 DEFAULT_LOCAL_CLASSIFIER_CACHE_DIR = "deploy/local/models/hf"
 DEFAULT_LOCAL_CLASSIFIER_ARTIFACT = "deploy/local/models/control_intent_minilm.joblib"
+_LOG = logging.getLogger(__name__)
 
 
 class LocalControlIntentClassifierError(RuntimeError):
@@ -23,6 +26,9 @@ class LocalMiniLmClassifierConfig:
     cache_dir: str | None = DEFAULT_LOCAL_CLASSIFIER_CACHE_DIR
     artifact_path: str = DEFAULT_LOCAL_CLASSIFIER_ARTIFACT
     device: str = "auto"
+    model_path: str | None = None
+    remote_model: str | None = None
+    allow_download: bool = False
 
 
 class LocalMiniLmControlIntentClassifier:
@@ -35,12 +41,21 @@ class LocalMiniLmControlIntentClassifier:
 
     @classmethod
     def from_env(cls) -> LocalMiniLmControlIntentClassifier:
+        legacy_model = os.environ.get("PIXEL_SOUL_LOCAL_CLASSIFIER_MODEL")
+        remote_model = (
+            os.environ.get("PIXEL_SOUL_LOCAL_CLASSIFIER_REMOTE_MODEL")
+            or legacy_model
+            or DEFAULT_LOCAL_CLASSIFIER_REMOTE_MODEL
+        )
         return cls(
             LocalMiniLmClassifierConfig(
-                model_name=os.environ.get("PIXEL_SOUL_LOCAL_CLASSIFIER_MODEL", DEFAULT_LOCAL_CLASSIFIER_MODEL),
+                model_name=remote_model,
                 cache_dir=os.environ.get("PIXEL_SOUL_LOCAL_CLASSIFIER_CACHE_DIR", DEFAULT_LOCAL_CLASSIFIER_CACHE_DIR),
                 artifact_path=os.environ.get("PIXEL_SOUL_LOCAL_CLASSIFIER_ARTIFACT", DEFAULT_LOCAL_CLASSIFIER_ARTIFACT),
                 device=os.environ.get("PIXEL_SOUL_LOCAL_CLASSIFIER_DEVICE", "auto"),
+                model_path=os.environ.get("PIXEL_SOUL_LOCAL_CLASSIFIER_MODEL_PATH") or None,
+                remote_model=remote_model,
+                allow_download=_env_enabled("PIXEL_SOUL_LOCAL_CLASSIFIER_ALLOW_DOWNLOAD"),
             )
         )
 
@@ -78,14 +93,45 @@ class LocalMiniLmControlIntentClassifier:
                 "sentence-transformers and joblib are required for local MiniLM classifier"
             ) from exc
 
-        cache_folder = self._config.cache_dir or None
-        self._encoder = SentenceTransformer(
-            self._config.model_name,
-            cache_folder=cache_folder,
-            device=_resolve_device(self._config.device),
-        )
+        self._encoder = self._load_encoder(SentenceTransformer)
         artifact = joblib.load(artifact_path)
         self._classifier = _extract_classifier(artifact)
+
+    def _load_encoder(self, sentence_transformer: Any) -> Any:
+        model_path = self._config.model_path
+        if model_path:
+            path = Path(model_path)
+            if path.exists():
+                try:
+                    encoder = sentence_transformer(str(path), device=_resolve_device(self._config.device))
+                except Exception as exc:
+                    _LOG.info("control local classifier local_path_failed path=%s", path, exc_info=True)
+                    if not self._config.allow_download:
+                        raise LocalControlIntentClassifierError(
+                            f"local classifier model path failed: {path}"
+                        ) from exc
+                else:
+                    _LOG.info("control local classifier local_path_loaded path=%s", path)
+                    return encoder
+            else:
+                _LOG.info("control local classifier local_path_missing path=%s", path)
+                if not self._config.allow_download:
+                    raise LocalControlIntentClassifierError(f"local classifier model path not found: {path}")
+
+        if not self._config.allow_download:
+            raise LocalControlIntentClassifierError(
+                "local classifier model path must be configured or remote download must be enabled"
+            )
+
+        remote_model = self._config.remote_model or self._config.model_name or DEFAULT_LOCAL_CLASSIFIER_REMOTE_MODEL
+        _LOG.info("control local classifier remote_download_enabled model=%s", remote_model)
+        encoder = sentence_transformer(
+            remote_model,
+            cache_folder=self._config.cache_dir or None,
+            device=_resolve_device(self._config.device),
+        )
+        _LOG.info("control local classifier remote_model_loaded model=%s", remote_model)
+        return encoder
 
 
 def _extract_classifier(artifact: Any) -> Any:
@@ -101,3 +147,7 @@ def _resolve_device(device: str) -> str | None:
     if normalized in {"cpu", "cuda"}:
         return normalized
     return None
+
+
+def _env_enabled(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
