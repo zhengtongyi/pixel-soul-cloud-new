@@ -4,6 +4,12 @@
 
 设备固件仓库：<https://gitee.com/zhengtongyi/pixel-soul-manga-esp32>
 
+## 演示视频
+
+[![Pixel Soul 桌面摆件 AI 语音交互演示](docs/assets/demo-cover.jpg)](https://www.bilibili.com/video/BV1LdEs62EFB/)
+
+视频覆盖三页 UI 展示、AI 天气多轮对话、按键打断播报，以及 Game 页交互。
+
 ## 当前状态
 
 - 已实现设备 WebSocket `ai-session-ws/1` session / turn 协议，流式主路径为持续上行 PCM、Cloud server-side endpointing、`output_text` JSON + 连续 binary PCM 下行。

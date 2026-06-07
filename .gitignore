@@ -9,6 +9,7 @@ venv/
 # Local runtime logs / outputs
 *.log
 *.err
+VID_*.mp4
 cloud_new_runtime.*
 cloud_new/clients/tts_client/output/
 cloud_new/tests/record/
