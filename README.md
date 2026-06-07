@@ -2,8 +2,6 @@
 
 `pixel-soul-cloud-new` 是 Pixel Soul Manga 设备的云端 AI 语音 gateway。它接收 ESP32-S3 设备通过 WebSocket 上传的音频，按 `ASR -> Agent -> TTS -> PCM` 编排后，把回复文本和可播放 PCM 下发给设备。
 
-设备固件仓库：<https://gitee.com/zhengtongyi/pixel-soul-manga-esp32>
-
 ## 演示视频
 
 [![Pixel Soul 桌面摆件 AI 语音交互演示](docs/assets/demo-cover.jpg)](https://www.bilibili.com/video/BV1LdEs62EFB/)
@@ -11,6 +9,14 @@
 观看演示视频：[B站 BV1LdEs62EFB](https://www.bilibili.com/video/BV1LdEs62EFB/)
 
 视频覆盖三页 UI 展示、AI 天气多轮对话、按键打断播报，以及 Game 页交互。
+
+## 相关仓库
+
+| 仓库 | 职责 | GitHub | Gitee |
+| --- | --- | --- | --- |
+| 云端服务 | ASR、Agent、TTS 和 provider runtime | [pixel-soul-cloud-new](https://github.com/zhengtongyi/pixel-soul-cloud-new) | [pixel-soul-cloud-new](https://gitee.com/zhengtongyi/pixel-soul-cloud-new) |
+| 设备固件 | ESP32-S3 固件、设备侧协议和设备侧文档 | [pixel-soul-manga-esp32](https://github.com/zhengtongyi/pixel-soul-manga-esp32) | [pixel-soul-manga-esp32](https://gitee.com/zhengtongyi/pixel-soul-manga-esp32) |
+| Pi Agent Gateway | Pi Agent gateway/provider 运行仓库 | [pixel-soul-pi-agent-gateway](https://github.com/zhengtongyi/pixel-soul-pi-agent-gateway) | [pixel-soul-pi-agent-gateway](https://gitee.com/zhengtongyi/pixel-soul-pi-agent-gateway) |
 
 ## 当前状态
 
