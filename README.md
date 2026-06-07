@@ -8,6 +8,8 @@
 
 [![Pixel Soul 桌面摆件 AI 语音交互演示](docs/assets/demo-cover.jpg)](https://www.bilibili.com/video/BV1LdEs62EFB/)
 
+观看演示视频：[B站 BV1LdEs62EFB](https://www.bilibili.com/video/BV1LdEs62EFB/)
+
 视频覆盖三页 UI 展示、AI 天气多轮对话、按键打断播报，以及 Game 页交互。
 
 ## 当前状态
